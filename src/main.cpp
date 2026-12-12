@@ -32,6 +32,7 @@
 #endif
 
 // local includes
+#include "client_logs.h"
 #include "confighttp.h"
 #include "display_device.h"
 #include "entry_handler.h"
@@ -259,7 +260,7 @@ int main(int argc, char *argv[]) {
   // logging can begin at this point
   // if anything is logged prior to this point, it will appear in stdout, but not in the log viewer in the UI
   // the version should be printed to the log before anything else
-  BOOST_LOG(info) << PROJECT_NAME << " version: " << PROJECT_VERSION << " commit: " << PROJECT_VERSION_COMMIT;
+  BOOST_LOG(info) << PROJECT_NAME << " version: " << PROJECT_VERSION << " commit: " << PROJECT_VERSION_COMMIT << " moonlight-fixed build: " << FIXED_BUILD;
 
   // Log publisher metadata
   log_publisher_data();
@@ -495,6 +496,7 @@ int main(int argc, char *argv[]) {
   std::jthread httpThread {nvhttp::start};
   std::jthread configThread {confighttp::start};
   std::jthread rtspThread {rtsp_stream::start};
+  std::jthread clientLogsThread {client_logs::start};
 
 #ifdef _WIN32
   // If we're using the default port and GameStream is enabled, warn the user

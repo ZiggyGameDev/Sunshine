@@ -61,3 +61,6 @@ junit.xml
 *.pyc
 .venv/
 venv/
+
+# moonlight-fixed build output
+dist/

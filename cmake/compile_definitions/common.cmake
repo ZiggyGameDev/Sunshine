@@ -132,6 +132,19 @@ endif()
 
 list(APPEND PLATFORM_TARGET_FILES ${NVENC_SOURCES})
 
+# moonlight-fixed: monotonically increasing build number the auto-updater compares
+# (YYYYMMDDHHMM from scripts/fixed/build.ps1; 0 for a plain developer build)
+if(DEFINED ENV{FIXED_BUILD})
+    set(FIXED_BUILD $ENV{FIXED_BUILD})
+else()
+    set(FIXED_BUILD 0)
+endif()
+# Only the files that use it, so a new build number doesn't rebuild everything
+set_source_files_properties(
+        "${CMAKE_SOURCE_DIR}/src/client_logs.cpp"
+        "${CMAKE_SOURCE_DIR}/src/main.cpp"
+        PROPERTIES COMPILE_DEFINITIONS "FIXED_BUILD=${FIXED_BUILD}")
+
 set(SUNSHINE_TARGET_FILES
         "${moonlight-common-c_SOURCE_DIR}/src/Input.h"
         "${moonlight-common-c_SOURCE_DIR}/src/Rtsp.h"
@@ -140,6 +153,8 @@ set(SUNSHINE_TARGET_FILES
         "${moonlight-common-c_SOURCE_DIR}/nanors/deps/obl/oblas_common.c"
         "${moonlight-common-c_SOURCE_DIR}/nanors/deps/obl/oblas_lite.c"
         "${moonlight-common-c_SOURCE_DIR}/nanors/rs.c"
+        "${CMAKE_SOURCE_DIR}/src/client_logs.cpp"
+        "${CMAKE_SOURCE_DIR}/src/client_logs.h"
         "${CMAKE_SOURCE_DIR}/src/upnp.cpp"
         "${CMAKE_SOURCE_DIR}/src/upnp.h"
         "${CMAKE_SOURCE_DIR}/src/cbs.cpp"
