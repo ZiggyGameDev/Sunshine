@@ -20,13 +20,13 @@ param(
     [string]$Zip,
     [switch]$Force,
     [string]$InstallDir = 'C:\Program Files\Sunshine',
-    [string]$Repo = 'ZiggyGameDev/Sunshine'
+    [string]$Repo = 'ZiggyGameDev/Sunshine',
+    [string]$ServiceName = 'SunshineService'
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$ServiceName = 'SunshineService'
 $TaskName = 'SunshineFixedUpdater'
 $ConfigDir = Join-Path $InstallDir 'config'
 $StateDir = Join-Path $env:ProgramData 'SunshineFixed'
@@ -70,12 +70,15 @@ function Stop-Sunshine {
         Stop-Service $ServiceName -Force
         $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
     }
-    Get-Process sunshine -ErrorAction SilentlyContinue | Stop-Process -Force
+    Get-Process sunshine -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and $_.Path.StartsWith($InstallDir, [StringComparison]::OrdinalIgnoreCase) } |
+        Stop-Process -Force
     Start-Sleep -Seconds 2
 }
 
 function Start-Sunshine {
-    Start-Service $ServiceName
+    # A failure here is caught by the startup check, which then rolls back
+    try { Start-Service $ServiceName } catch { Write-Log "couldn't start $ServiceName`: $_" }
 }
 
 # Wait for the heartbeat of the given build. Sunshine only runs while someone is logged in to
