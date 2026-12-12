@@ -52,6 +52,7 @@ $stage = Join-Path $dist 'stage'
 New-Item -ItemType Directory -Force (Join-Path $stage 'fixed') | Out-Null
 Copy-Item (Join-Path $PSScriptRoot 'updater.ps1') (Join-Path $stage 'fixed\updater.ps1') -Force
 Copy-Item (Join-Path $PSScriptRoot 'client-logs.ps1') (Join-Path $stage 'fixed\client-logs.ps1') -Force
+Copy-Item (Join-Path $PSScriptRoot 'incident.py') (Join-Path $stage 'fixed\incident.py') -Force
 Set-Content (Join-Path $stage 'fixed-build.txt') $build
 
 $zip = Join-Path $dist 'sunshine-fixed-windows-x64.zip'
