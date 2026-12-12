@@ -642,8 +642,20 @@ namespace nvhttp {
   bool evict_abandoned_pair_session(const std::string &unique_id) {
     std::scoped_lock lock {map_id_sess_mutex()};
     const auto sess_it = map_id_sess.find(unique_id);
-    if (sess_it == map_id_sess.end() || sess_it->second.last_phase == PAIR_PHASE::NONE) {
+    if (sess_it == map_id_sess.end()) {
       return false;
+    }
+
+    // fixed: a client only runs one pairing at a time, so a new request from the same uniqueid
+    // means it gave up on the old one (still waiting for a PIN, or abandoned mid-handshake).
+    // Previously a session still waiting for its PIN blocked every retry with 409 for 5 minutes.
+    if (sess_it->second.last_phase == PAIR_PHASE::NONE) {
+      BOOST_LOG(info) << "Replacing pending pairing session for this client (it started a new one)"sv;
+      pt::ptree tree;
+      tree.put("root.paired", 0);
+      tree.put("root.<xmlattr>.status_code", 409);
+      tree.put("root.<xmlattr>.status_message", "Superseded by a newer pairing request");
+      write_pairing_response(sess_it->second, tree);
     }
 
     complete_pairing(sess_it->second, false);
@@ -1025,7 +1037,7 @@ namespace nvhttp {
     std::string pairing_id;
     auto insert_result = insert_pair_session(make_session(), pairing_id);
     if (insert_result == pair_session_insert_e::ALREADY_EXISTS && evict_abandoned_pair_session(unique_id)) {
-      // The previous handshake was abandoned mid-flight; the old session cannot resume,
+      // The previous pairing was abandoned (waiting for a PIN or mid-handshake); it cannot resume,
       // so replace it with a fresh one and retry the insert once.
       insert_result = insert_pair_session(make_session(), pairing_id);
     }
