@@ -1,15 +1,20 @@
 # moonlight-fixed Sunshine updater.
 #
 # One-time setup, from an elevated PowerShell (replaces the Sunshine in Program Files, keeps
-# its config, pairing and service, and registers the update task):
+# its config and pairing, and registers the update task):
 #
 #   powershell -ExecutionPolicy Bypass -File updater.ps1 -Install [-Zip sunshine-fixed-windows-x64.zip]
 #
 # After that the "SunshineFixedUpdater" scheduled task runs this as SYSTEM at boot and every
 # 10 minutes. It reads releases/latest/download/latest.json from the fork (same scheme as
 # stream-thing), and when there's a newer build and no stream running (config\fixed_status.json,
-# written by Sunshine every 5 s) it swaps the files, restarts the service, and checks the new
-# build comes up. If it doesn't, the previous files go back.
+# written by Sunshine every 5 s) it swaps the files, restarts Sunshine, and checks the new
+# build comes up. If it doesn't, the previous files go back (and that's checked too).
+#
+# Sunshine runs either as the SunshineService service, or as an app the user starts (elevated)
+# on their desktop. Without the service, a restart goes through the "SunshineFixedLaunch" task,
+# which runs sunshine.exe elevated in the logged-on user's session; and Sunshine is only started
+# again if it was running before the update.
 #
 # It also notes in the log when Sunshine's heartbeat goes stale while the service is running,
 # which is what a hung Sunshine looks like.
@@ -28,6 +33,8 @@ $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $TaskName = 'SunshineFixedUpdater'
+$LaunchTaskName = 'SunshineFixedLaunch'
+$script:WasRunning = $false
 $ConfigDir = Join-Path $InstallDir 'config'
 $StateDir = Join-Path $env:ProgramData 'SunshineFixed'
 $BuildFile = Join-Path $InstallDir 'fixed-build.txt'
@@ -64,26 +71,60 @@ function Invoke-Robocopy([string]$from, [string]$to, [string[]]$extra) {
     if ($LASTEXITCODE -ge 8) { throw "robocopy $from -> $to failed ($LASTEXITCODE)" }
 }
 
+function Test-ServiceMode {
+    return [bool](Get-Service $ServiceName -ErrorAction SilentlyContinue)
+}
+
+function Get-SunshineProcesses {
+    return @(Get-Process sunshine -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and $_.Path.StartsWith($InstallDir, [StringComparison]::OrdinalIgnoreCase) })
+}
+
+# Stops Sunshine and remembers whether it was running, so Start-Sunshine puts it back as it was
 function Stop-Sunshine {
     $svc = Get-Service $ServiceName -ErrorAction SilentlyContinue
+    $script:WasRunning = ($svc -and $svc.Status -eq 'Running') -or (Get-SunshineProcesses).Count -gt 0
     if ($svc -and $svc.Status -ne 'Stopped') {
         Stop-Service $ServiceName -Force
         $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
     }
-    Get-Process sunshine -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -and $_.Path.StartsWith($InstallDir, [StringComparison]::OrdinalIgnoreCase) } |
-        Stop-Process -Force
-    Start-Sleep -Seconds 2
+    Get-SunshineProcesses | Stop-Process -Force
+    for ($i = 0; $i -lt 20 -and (Get-SunshineProcesses).Count -gt 0; $i++) { Start-Sleep -Milliseconds 500 }
+    Start-Sleep -Seconds 1
+}
+
+# Runs sunshine.exe elevated on the logged-on user's desktop (what starting it by hand does)
+function Start-SunshineApp {
+    $user = (Get-CimInstance Win32_ComputerSystem).UserName
+    if (-not $user) { Write-Log 'nobody logged in, so not starting Sunshine'; return }
+    $action = New-ScheduledTaskAction -Execute (Join-Path $InstallDir 'sunshine.exe') -WorkingDirectory $InstallDir
+    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Register-ScheduledTask -TaskName $LaunchTaskName -Action $action -Principal $principal -Settings $settings -Force | Out-Null
+    Start-ScheduledTask -TaskName $LaunchTaskName
 }
 
 function Start-Sunshine {
     # A failure here is caught by the startup check, which then rolls back
-    try { Start-Service $ServiceName } catch { Write-Log "couldn't start $ServiceName`: $_" }
+    try {
+        if (Test-ServiceMode) {
+            Start-Service $ServiceName
+        } elseif ($script:WasRunning) {
+            Start-SunshineApp
+        } else {
+            Write-Log 'Sunshine wasn''t running before the update, leaving it stopped'
+        }
+    } catch { Write-Log "couldn't start Sunshine: $_" }
+}
+
+function Get-ExeHash([string]$dir) {
+    return (Get-FileHash (Join-Path $dir 'sunshine.exe') -Algorithm SHA256).Hash
 }
 
 # Wait for the heartbeat of the given build. Sunshine only runs while someone is logged in to
 # the console, so with nobody logged in there's nothing to wait for.
 function Test-Healthy([int64]$build) {
+    if (-not (Test-ServiceMode) -and -not $script:WasRunning) { return $true }
     $loggedIn = @(Get-CimInstance Win32_ComputerSystem).UserName
     if (-not $loggedIn) {
         Write-Log 'nobody logged in, skipping the startup check'
@@ -126,8 +167,22 @@ function Install-Package([string]$zipPath, [int64]$build) {
     }
 
     Write-Log "build $build didn't come up within 60 s, putting build $previousBuild back"
+    $wasRunning = $script:WasRunning
     Stop-Sunshine
-    Invoke-Robocopy $backup $InstallDir @('/E', '/XD', (Join-Path $backup 'config'))
+    $script:WasRunning = $wasRunning
+    $want = Get-ExeHash $backup
+    for ($i = 0; $i -lt 3; $i++) {
+        Invoke-Robocopy $backup $InstallDir @('/E', '/IS', '/IT', '/XD', (Join-Path $backup 'config'))
+        if ((Get-ExeHash $InstallDir) -eq $want) { break }
+        Write-Log "restore attempt $i didn't put the old sunshine.exe back, retrying"
+        Get-SunshineProcesses | Stop-Process -Force
+        Start-Sleep -Seconds 2
+    }
+    if ((Get-ExeHash $InstallDir) -ne $want) {
+        Write-Log "RESTORE FAILED: sunshine.exe in $InstallDir is not the backed-up one (backup: $backup)"
+    } else {
+        Write-Log 'previous files restored'
+    }
     Set-Content -Path $BuildFile -Value $previousBuild
     # Don't try this build again
     Set-Content -Path (Join-Path $StateDir 'bad-build.txt') -Value $build
@@ -151,12 +206,33 @@ function Get-Manifest {
     return Invoke-RestMethod -Uri "https://github.com/$Repo/releases/latest/download/latest.json" -UseBasicParsing
 }
 
+# One run at a time (the scheduled task and a manual -Install could otherwise overlap)
+try {
+    $lock = [IO.File]::Open((Join-Path $StateDir 'updater.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+} catch {
+    Write-Host 'another updater run is in progress'
+    exit 0
+}
+
 try {
     if ($Install) {
         $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
         if (-not $admin) { throw 'Run -Install from an elevated PowerShell' }
 
+        if ($Zip) {
+            $zipPath = (Resolve-Path $Zip).Path
+            $build = [int64]((Get-Content (Join-Path (Split-Path $zipPath) 'latest.json') -Raw | ConvertFrom-Json).build)
+        } else {
+            $manifest = Get-Manifest
+            $zipPath = Get-Package $manifest
+            $build = [int64]$manifest.build
+        }
+        $ok = Install-Package $zipPath $build
+
+        # Registered after the install, so the task can't start in the middle of it
         Copy-Item $PSCommandPath (Join-Path $StateDir 'updater.ps1') -Force
+        $newUpdater = Join-Path $InstallDir 'fixed\updater.ps1'
+        if ($ok -and (Test-Path $newUpdater)) { Copy-Item $newUpdater (Join-Path $StateDir 'updater.ps1') -Force }
         $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
             -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$StateDir\updater.ps1`""
         $triggers = @(
@@ -168,24 +244,17 @@ try {
             -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
         Write-Log "registered scheduled task $TaskName"
 
-        if ($Zip) {
-            $zipPath = (Resolve-Path $Zip).Path
-            $build = [int64]((Get-Content (Join-Path (Split-Path $zipPath) 'latest.json') -Raw | ConvertFrom-Json).build)
-        } else {
-            $manifest = Get-Manifest
-            $zipPath = Get-Package $manifest
-            $build = [int64]$manifest.build
-        }
-        if (-not (Install-Package $zipPath $build)) { exit 1 }
+        if (-not $ok) { exit 1 }
         exit 0
     }
 
     $status = Get-SunshineStatus
     $svc = Get-Service $ServiceName -ErrorAction SilentlyContinue
     $staleFlag = Join-Path $StateDir 'stale.txt'
-    if ($svc -and $svc.Status -eq 'Running' -and $status -and $status.age -gt 120) {
+    $running = ($svc -and $svc.Status -eq 'Running') -or (Get-SunshineProcesses).Count -gt 0
+    if ($running -and $status -and $status.age -gt 120) {
         if (-not (Test-Path $staleFlag)) {
-            Write-Log "Sunshine heartbeat is $($status.age) s old while the service is running: Sunshine (pid $($status.pid)) may be hung"
+            Write-Log "Sunshine heartbeat is $($status.age) s old while Sunshine is running: Sunshine (pid $($status.pid)) may be hung"
             Set-Content $staleFlag $status.unix_time
         }
     } elseif (Test-Path $staleFlag) {
