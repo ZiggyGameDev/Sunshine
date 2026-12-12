@@ -515,6 +515,7 @@ namespace stream {
     std::jthread videoThread;  ///< Video thread.
 
     std::chrono::steady_clock::time_point pingTimeout;  ///< Deadline for receiving the next client ping.
+    std::chrono::steady_clock::time_point lastControlRecv {};  ///< moonlight-fixed: last control packet from the client, for "CONTROL GAP" lines.
 
     safe::shared_t<broadcast_ctx_t>::ptr_t broadcast_ref;  ///< Shared broadcast context retained while the session is active.
 
@@ -777,6 +778,17 @@ namespace stream {
         return;
       }
 
+      // moonlight-fixed: the client sends on the control stream every ~50 ms (loss reports,
+      // input), so a long silence means its input and acks aren't reaching us
+      {
+        const auto now = std::chrono::steady_clock::now();
+        if (session->lastControlRecv != std::chrono::steady_clock::time_point {} && now - session->lastControlRecv > 500ms) {
+          BOOST_LOG(warning) << "CONTROL GAP: nothing from the client for "sv
+                             << std::chrono::duration_cast<std::chrono::milliseconds>(now - session->lastControlRecv).count()
+                             << " ms (its input and acks stalled)"sv;
+        }
+        session->lastControlRecv = now;
+      }
       session->pingTimeout = std::chrono::steady_clock::now() + config::stream.ping_timeout;
 
       switch (event.type) {

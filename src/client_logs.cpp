@@ -77,6 +77,15 @@ namespace client_logs {
       return ss.str();
     }
 
+    /// "2026-12-12 18:23:49.199", the host's wall clock in the format both logs use
+    std::string host_time_ms() {
+      const auto now = std::chrono::system_clock::now();
+      const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 1000;
+      std::ostringstream ss;
+      ss << local_time(std::chrono::system_clock::to_time_t(now), "%Y-%m-%d %H:%M:%S") << '.' << std::setw(3) << std::setfill('0') << ms;
+      return ss.str();
+    }
+
     /// Keep [A-Za-z0-9._-], so a client name can't escape client_logs/.
     std::string sanitize(std::string_view in, std::size_t max_len = 64) {
       std::string out;
@@ -223,11 +232,20 @@ namespace client_logs {
         write_log(*file, rest);
       }
 
+      // Every 10 s, after a chunk that ends a line, note the host's clock. Lines arrive within
+      // about a second of being written, so incident.py compares the line just before each
+      // marker with the marker to work out how far the client's clock is from this one.
       std::array<char, 16384> chunk;
+      auto last_marker = std::chrono::steady_clock::now() - 1h;
       for (;;) {
         auto got = sock.read_some(asio::buffer(chunk), ec);
         if (got) {
           write_log(*file, std::string_view(chunk.data(), got));
+          const auto now = std::chrono::steady_clock::now();
+          if (chunk[got - 1] == '\n' && now - last_marker >= 10s) {
+            write_log(*file, "#### host-clock " + host_time_ms() + "\n");
+            last_marker = now;
+          }
         }
         if (ec) {
           break;
