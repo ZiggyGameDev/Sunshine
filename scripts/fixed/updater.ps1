@@ -101,7 +101,9 @@ function Test-Healthy([int64]$build) {
 function Install-Package([string]$zipPath, [int64]$build) {
     $stage = Join-Path $StateDir 'stage'
     if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
-    Expand-Archive -Path $zipPath -DestinationPath $stage -Force
+    # Not Expand-Archive: a PowerShell 7 module path inherited from the parent breaks it
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $stage)
     if (-not (Test-Path (Join-Path $stage 'sunshine.exe'))) { throw 'sunshine.exe is not in the package' }
 
     $previousBuild = Get-InstalledBuild
