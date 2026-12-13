@@ -1437,7 +1437,13 @@ namespace nvhttp {
 
     // moonlight-fixed: a client coming back after a network drop replaces its own old session
     // instead of streaming next to it until the old one hits the ping timeout
-    rtsp_stream::replace_sessions_by_cert(last_verified_client_cert, last_verified_client_name, 3s);
+    if (rtsp_stream::replace_sessions_by_cert(last_verified_client_cert, last_verified_client_name, 3s) < 0) {
+      tree.put("root.gamesession", 0);
+      tree.put("root.<xmlattr>.status_code", 503);
+      tree.put("root.<xmlattr>.status_message", "The previous stream is still ending, try again in a moment");
+
+      return;
+    }
 
     host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     auto launch_session = make_launch_session(host_audio, args);
@@ -1550,7 +1556,13 @@ namespace nvhttp {
 
     // moonlight-fixed: a client coming back after a network drop replaces its own old session
     // instead of streaming next to it until the old one hits the ping timeout
-    rtsp_stream::replace_sessions_by_cert(last_verified_client_cert, last_verified_client_name, 3s);
+    if (rtsp_stream::replace_sessions_by_cert(last_verified_client_cert, last_verified_client_name, 3s) < 0) {
+      tree.put("root.resume", 0);
+      tree.put("root.<xmlattr>.status_code", 503);
+      tree.put("root.<xmlattr>.status_message", "The previous stream is still ending, try again in a moment");
+
+      return;
+    }
 
     // Newer Moonlight clients send localAudioPlayMode on /resume too,
     // so we should use it if it's present in the args and there are

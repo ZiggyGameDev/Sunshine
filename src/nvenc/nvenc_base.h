@@ -158,6 +158,8 @@ namespace NVENC_NAMESPACE {
 
     NV_ENC_INITIALIZE_PARAMS reconfigure_init_params {};  ///< moonlight-fixed: parameters the encoder was initialized with, for set_bitrate().
     NV_ENC_CONFIG reconfigure_enc_config {};  ///< moonlight-fixed: encoder configuration in effect, for set_bitrate().
+    bool bitrate_change_refused = false;  ///< moonlight-fixed: the driver refused a live bitrate cut; no more changes.
+    bool bitrate_increase_refused = false;  ///< moonlight-fixed: the driver refused a live bitrate raise; cuts only.
 
     // Derived classes set these variables
     std::variant<ID3D11Device *, CUctx_st *> device {static_cast<ID3D11Device *>(nullptr)};  ///< Native D3D11 device or CUDA context, set by the derived backend.

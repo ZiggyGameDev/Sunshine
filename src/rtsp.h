@@ -152,7 +152,7 @@ namespace rtsp_stream {
    * @param cert Client certificate (PEM) of the request.
    * @param client_name Client name for the log line.
    * @param max_wait Longest time to wait for the old sessions to end.
-   * @return Number of sessions that were replaced.
+   * @return Number of sessions that were replaced, or -1 if a replaced session is still ending (the caller refuses with 503).
    */
   int replace_sessions_by_cert(std::string_view cert, std::string_view client_name, std::chrono::milliseconds max_wait);
 

@@ -14,6 +14,7 @@ extern "C" {
 #include <array>
 #include <cctype>
 #include <format>
+#include <atomic>
 #include <future>
 #include <set>
 #include <thread>
@@ -761,7 +762,17 @@ namespace rtsp_stream {
     input::terminate_gamepads(cert);
   }
 
+  // moonlight-fixed: replaced sessions whose join hasn't finished yet. While any are still
+  // ending, new launches/resumes are refused (503, the client retries): an old session that
+  // ends late would otherwise revert the display, stop streaming state and reset input under
+  // the new one, and the encoder probe would race its capture thread.
+  static std::atomic<int> replaced_sessions_ending {0};
+
   int replace_sessions_by_cert(std::string_view cert, std::string_view client_name, std::chrono::milliseconds max_wait) {
+    if (replaced_sessions_ending.load() > 0) {
+      BOOST_LOG(warning) << "RECONNECT: a replaced session is still ending; refusing for now"sv;
+      return -1;
+    }
     if (cert.empty()) {
       return 0;
     }
@@ -779,15 +790,18 @@ namespace rtsp_stream {
 
     // Join on another thread so a session that is slow to end can't hold up the HTTP request
     // for long. The thread keeps the sessions alive until they have ended.
+    replaced_sessions_ending += 1;
     std::packaged_task<void()> join_task {[sessions = std::move(sessions)]() {
       for (auto &session : sessions) {
         stream::session::join(*session);
       }
+      replaced_sessions_ending -= 1;
     }};
     auto joined = join_task.get_future();
     std::thread {std::move(join_task)}.detach();
     if (joined.wait_for(max_wait) != std::future_status::ready) {
-      BOOST_LOG(warning) << "RECONNECT: old session still ending after "sv << max_wait.count() << " ms, starting the new one anyway"sv;
+      BOOST_LOG(warning) << "RECONNECT: old session still ending after "sv << max_wait.count() << " ms; refusing until it has"sv;
+      return -1;
     } else {
       BOOST_LOG(info) << "RECONNECT: old session ended"sv;
     }

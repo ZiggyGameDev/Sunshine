@@ -817,7 +817,7 @@ namespace NVENC_NAMESPACE {
 
   bool nvenc_base::set_bitrate(int bitrate_kbps) {
     // moonlight-fixed: modelled on Foundation Sunshine's nvenc_base::set_bitrate()
-    if (!encoder || !nvenc || bitrate_kbps <= 0) {
+    if (!encoder || !nvenc || bitrate_kbps <= 0 || bitrate_change_refused) {
       return false;
     }
 
@@ -825,7 +825,7 @@ namespace NVENC_NAMESPACE {
     auto &rc = enc_config.rcParams;
     const std::uint64_t old_bps = rc.averageBitRate;
     const std::uint64_t new_bps = static_cast<std::uint64_t>(bitrate_kbps) * 1000;
-    if (old_bps == 0) {
+    if (old_bps == 0 || (new_bps > old_bps && bitrate_increase_refused)) {
       return false;
     }
     const auto scale = [&](std::uint32_t value) {
@@ -847,14 +847,16 @@ namespace NVENC_NAMESPACE {
     reconfigure_params.reInitEncodeParams = reconfigure_init_params;
     reconfigure_params.reInitEncodeParams.encodeConfig = &enc_config;
     if (nvenc_failed(nvenc->nvEncReconfigureEncoder(encoder, &reconfigure_params))) {
-      // Some drivers only take a rate control change together with a reset (costs one IDR frame)
-      BOOST_LOG(warning) << "NvEnc: NvEncReconfigureEncoder() failed: " << last_nvenc_error_string << ", retrying with an encoder reset";
-      reconfigure_params.resetEncoder = 1;
-      reconfigure_params.forceIDR = 1;
-      if (nvenc_failed(nvenc->nvEncReconfigureEncoder(encoder, &reconfigure_params))) {
-        BOOST_LOG(error) << "NvEnc: NvEncReconfigureEncoder() failed: " << last_nvenc_error_string;
-        return false;
+      // No fallback to resetEncoder + forceIDR: adaptive bitrate changes the rate most when the
+      // link is weakest, and a keyframe per step would make the loss worse. Stop for this encoder.
+      BOOST_LOG(warning) << "NvEnc: NvEncReconfigureEncoder() failed: " << last_nvenc_error_string
+                         << (new_bps > old_bps ? "; no more raises for this encoder" : "; live bitrate changes off for this encoder");
+      if (new_bps > old_bps) {
+        bitrate_increase_refused = true;
+      } else {
+        bitrate_change_refused = true;
       }
+      return false;
     }
 
     reconfigure_enc_config = enc_config;
