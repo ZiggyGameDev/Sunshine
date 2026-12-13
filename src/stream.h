@@ -94,5 +94,24 @@ namespace stream {
      * @return PEM certificate associated with the session's client.
      */
     const std::string &client_cert(session_t &session);
+
+    /**
+     * @brief moonlight-fixed: record the encoder bitrate now in effect (after a mid-stream change).
+     *
+     * @param session Stream session the encoder belongs to (may be null).
+     * @param bitrate_kbps Encoder bitrate in kbps.
+     */
+    void encoder_bitrate_applied(session_t *session, int bitrate_kbps);
   }  // namespace session
+
+  /**
+   * @brief Turn the bitrate the user picked in the client into the video encoder bitrate.
+   *
+   * Leaves room for FEC parity, audio and packet overhead, so the total stays near the user's pick.
+   *
+   * @param configured_kbps Bitrate the user configured in the client.
+   * @param audio Audio configuration of the session.
+   * @return Encoder bitrate in kbps.
+   */
+  std::int64_t encoder_bitrate_from_configured(std::int64_t configured_kbps, const audio::config_t &audio);
 }  // namespace stream

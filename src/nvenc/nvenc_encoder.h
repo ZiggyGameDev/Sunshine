@@ -70,6 +70,18 @@ namespace nvenc {
      * @return `true` on success, `false` on error.
      */
     virtual bool invalidate_ref_frames(std::uint64_t first_frame, std::uint64_t last_frame) = 0;
+
+    /**
+     * @brief moonlight-fixed: change the bitrate of the running encoder without re-creating it.
+     *
+     * Call from the thread that encodes, between frames.
+     *
+     * @param bitrate_kbps New average bitrate in kbps.
+     * @return `true` when applied.
+     */
+    virtual bool set_bitrate(int bitrate_kbps) {
+      return false;
+    }
   };
 
 }  // namespace nvenc

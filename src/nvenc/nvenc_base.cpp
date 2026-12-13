@@ -677,6 +677,11 @@ namespace NVENC_NAMESPACE {
                      << frame_size_format % (client_config.bitrate / 8. / client_config.framerate) << " kB";
     log_created_encoder(init_params, enc_config, config, client_config, buffer_format);
 
+    // moonlight-fixed: kept for set_bitrate()
+    reconfigure_init_params = init_params;
+    reconfigure_init_params.encodeConfig = nullptr;
+    reconfigure_enc_config = enc_config;
+
     encoder_state = {};
     fail_guard.disable();
     return true;
@@ -808,6 +813,52 @@ namespace NVENC_NAMESPACE {
     encoder_state.frame_size_logger.collect_and_log(encoded_frame.data.size() / 1000.);
 
     return encoded_frame;
+  }
+
+  bool nvenc_base::set_bitrate(int bitrate_kbps) {
+    // moonlight-fixed: modelled on Foundation Sunshine's nvenc_base::set_bitrate()
+    if (!encoder || !nvenc || bitrate_kbps <= 0) {
+      return false;
+    }
+
+    NV_ENC_CONFIG enc_config = reconfigure_enc_config;
+    auto &rc = enc_config.rcParams;
+    const std::uint64_t old_bps = rc.averageBitRate;
+    const std::uint64_t new_bps = static_cast<std::uint64_t>(bitrate_kbps) * 1000;
+    if (old_bps == 0) {
+      return false;
+    }
+    const auto scale = [&](std::uint32_t value) {
+      return static_cast<std::uint32_t>(value * new_bps / old_bps);
+    };
+    rc.averageBitRate = static_cast<std::uint32_t>(new_bps);
+    if (rc.maxBitRate) {
+      rc.maxBitRate = scale(rc.maxBitRate);
+    }
+    // The VBV is sized as one frame's worth of bitrate (plus nvenc_vbv_increase), so it scales with it
+    if (rc.vbvBufferSize) {
+      rc.vbvBufferSize = scale(rc.vbvBufferSize);
+    }
+    if (rc.vbvInitialDelay) {
+      rc.vbvInitialDelay = scale(rc.vbvInitialDelay);
+    }
+
+    NV_ENC_RECONFIGURE_PARAMS reconfigure_params = {.version = NV_ENC_RECONFIGURE_PARAMS_VER};
+    reconfigure_params.reInitEncodeParams = reconfigure_init_params;
+    reconfigure_params.reInitEncodeParams.encodeConfig = &enc_config;
+    if (nvenc_failed(nvenc->nvEncReconfigureEncoder(encoder, &reconfigure_params))) {
+      // Some drivers only take a rate control change together with a reset (costs one IDR frame)
+      BOOST_LOG(warning) << "NvEnc: NvEncReconfigureEncoder() failed: " << last_nvenc_error_string << ", retrying with an encoder reset";
+      reconfigure_params.resetEncoder = 1;
+      reconfigure_params.forceIDR = 1;
+      if (nvenc_failed(nvenc->nvEncReconfigureEncoder(encoder, &reconfigure_params))) {
+        BOOST_LOG(error) << "NvEnc: NvEncReconfigureEncoder() failed: " << last_nvenc_error_string;
+        return false;
+      }
+    }
+
+    reconfigure_enc_config = enc_config;
+    return true;
   }
 
   bool nvenc_base::invalidate_ref_frames(uint64_t first_frame, uint64_t last_frame) {

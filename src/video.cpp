@@ -34,6 +34,7 @@ extern "C" {
 #include "logging.h"
 #include "nvenc/nvenc_encoder.h"
 #include "platform/common.h"
+#include "stream.h"
 #include "sync.h"
 #include "video.h"
 #include "video_capture_groups.h"
@@ -603,6 +604,16 @@ namespace video {
       if (!device->nvenc->invalidate_ref_frames(first_frame, last_frame)) {
         force_idr = true;
       }
+    }
+
+    /**
+     * @brief moonlight-fixed: change the NVENC bitrate in place (nvEncReconfigureEncoder).
+     *
+     * @param bitrate_kbps New encoder bitrate in kbps.
+     * @return `true` when applied.
+     */
+    bool set_bitrate(int bitrate_kbps) override {
+      return device && device->nvenc && device->nvenc->set_bitrate(bitrate_kbps);
     }
 
     /**
@@ -2720,7 +2731,7 @@ namespace video {
     int &frame_nr,  // Store progress of the frame number
     safe::mail_t mail,
     img_event_t images,
-    config_t config,
+    config_t &config,  // moonlight-fixed: by reference so a mid-stream bitrate change outlives an encoder re-creation
     std::shared_ptr<platf::display_t> disp,
     std::unique_ptr<platf::encode_device_t> encode_device,
     safe::signal_t &reinit_event,
@@ -2758,6 +2769,7 @@ namespace video {
     auto packets = mail::man->queue<packet_t>(mail::video_packets);
     auto idr_events = mail->event<bool>(mail::idr);
     auto invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
+    auto bitrate_events = mail->event<int>(mail::bitrate);
 
     {
       // Load a dummy image into the AVFrame to ensure we have something to encode
@@ -2772,6 +2784,19 @@ namespace video {
 
     while (true) {
       bool requested_idr_frame = false;
+
+      // moonlight-fixed: bitrate change requested by the client (control message 0x5506)
+      if (bitrate_events->peek()) {
+        if (auto bitrate_kbps = bitrate_events->pop(0ms); bitrate_kbps && *bitrate_kbps != config.bitrate) {
+          if (session->set_bitrate(*bitrate_kbps)) {
+            BOOST_LOG(info) << "BITRATE: "sv << config.bitrate << " kbps -> "sv << *bitrate_kbps << " kbps (client request)"sv;
+            config.bitrate = *bitrate_kbps;
+            stream::session::encoder_bitrate_applied(channel_data, config.bitrate);
+          } else {
+            BOOST_LOG(warning) << "BITRATE: change to "sv << *bitrate_kbps << " kbps not applied: bitrate change not supported by this encoder or it failed"sv;
+          }
+        }
+      }
 
       while (invalidate_ref_frames_events->peek()) {
         if (auto frames = invalidate_ref_frames_events->pop(0ms)) {

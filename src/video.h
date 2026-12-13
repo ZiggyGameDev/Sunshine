@@ -551,6 +551,16 @@ namespace video {
      * @param last_frame Last frame.
      */
     virtual void invalidate_ref_frames(int64_t first_frame, int64_t last_frame) = 0;
+
+    /**
+     * @brief moonlight-fixed: change the bitrate of the running encoder without re-creating it.
+     *
+     * @param bitrate_kbps New encoder bitrate in kbps.
+     * @return `true` when applied; `false` when this encoder can't do it.
+     */
+    virtual bool set_bitrate(int bitrate_kbps) {
+      return false;
+    }
   };
 
   // encoders

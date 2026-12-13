@@ -11,6 +11,7 @@
 #include <future>
 #include <optional>
 #include <queue>
+#include <set>
 #include <utility>
 
 // lib includes
@@ -53,8 +54,9 @@ constexpr int IDX_SET_MOTION_EVENT = 13;  ///< Control-stream message index for 
 constexpr int IDX_SET_RGB_LED = 14;  ///< Control-stream message index for set rgb led.
 constexpr int IDX_SET_ADAPTIVE_TRIGGERS = 15;  ///< Control-stream message index for set adaptive triggers.
 constexpr int IDX_SET_PLAYER_LEDS = 16;  ///< Control-stream message index for set player indicator LEDs.
+constexpr int IDX_STREAM_PARAMETER = 17;  ///< moonlight-fixed: control-stream message index for a mid-stream parameter change from the client.
 
-static const std::array<short, 17> packetTypes = {
+static const std::array<short, 18> packetTypes = {
   0x0305,  // Start A
   0x0307,  // Start B
   0x0301,  // Invalidate reference frames
@@ -72,6 +74,7 @@ static const std::array<short, 17> packetTypes = {
   0x5502,  // Set RGB LED (Sunshine protocol extension)
   0x5503,  // Set Adaptive triggers (Sunshine protocol extension)
   0x5504,  // Set player indicator LEDs (Sunshine protocol extension)
+  0x5506,  // moonlight-fixed: stream parameter change from the client (u32 subtype, u32 value; 2 = bitrate kbps)
 };
 
 namespace asio = boost::asio;
@@ -1273,6 +1276,48 @@ namespace stream {
       session->video.invalidate_ref_frames_events->raise(std::make_pair(firstFrame, lastFrame));
     });
 
+    // moonlight-fixed: the client changes a stream parameter mid-stream. Payload: u32 subtype, u32 value,
+    // little-endian. Subtype 2 = bitrate in kbps, in the same sense as the bitrate the client asked for
+    // at launch (the total the user picked), converted and capped the same way. Encrypted clients reach
+    // this through IDX_ENCRYPTED, which reinjects the decrypted message here.
+    server->map(packetTypes[IDX_STREAM_PARAMETER], [&](session_t *session, const std::string_view &payload) {
+      constexpr std::uint32_t SUBTYPE_BITRATE = 2;
+      if (payload.size() < 8) {
+        BOOST_LOG(warning) << "Control: runt stream parameter message ("sv << payload.size() << " bytes)"sv;
+        return;
+      }
+      std::uint32_t subtype;
+      std::uint32_t value;
+      std::memcpy(&subtype, payload.data(), sizeof(subtype));
+      std::memcpy(&value, payload.data() + 4, sizeof(value));
+      subtype = util::endian::little(subtype);
+      value = util::endian::little(value);
+
+      if (subtype != SUBTYPE_BITRATE) {
+        // Only this thread handles control messages
+        static std::set<std::uint32_t> logged_subtypes;
+        if (logged_subtypes.insert(subtype).second) {
+          BOOST_LOG(warning) << "Control: ignoring unknown stream parameter subtype "sv << subtype << " (value "sv << value << ')';
+        }
+        return;
+      }
+
+      if (session->state.load(std::memory_order_relaxed) != session::state_e::RUNNING || !session->video.bitrate_events) {
+        BOOST_LOG(debug) << "Control: ignoring bitrate request, the stream isn't running"sv;
+        return;
+      }
+      if (value < 500 || value > 800000) {
+        BOOST_LOG(warning) << "Control: ignoring bitrate request of "sv << value << " kbps (outside 500-800000)"sv;
+        return;
+      }
+
+      // Never above what the session was launched with
+      const auto launch_kbps = session->config.monitor.bitrate;
+      const auto encoder_kbps = (int) std::clamp<std::int64_t>(stream::encoder_bitrate_from_configured(value, session->config.audio), 1, std::max(1, launch_kbps));
+      BOOST_LOG(info) << "Control: client asked for "sv << value << " kbps, encoder bitrate "sv << encoder_kbps << " kbps (launch "sv << launch_kbps << " kbps)"sv;
+      session->video.bitrate_events->raise(encoder_kbps);
+    });
+
     server->map(packetTypes[IDX_INPUT_DATA], [&](session_t *session, const std::string_view &payload) {
       BOOST_LOG(debug) << "type [IDX_INPUT_DATA]"sv;
 
@@ -2023,6 +2068,25 @@ namespace stream {
     shutdown_event->raise(true);
   }
 
+  std::int64_t encoder_bitrate_from_configured(std::int64_t configured_kbps, const audio::config_t &audio) {
+    // If the FEC percentage isn't too high, adjust the configured bitrate to ensure video
+    // traffic doesn't exceed the user's selected bitrate when the FEC shards are included.
+    if (config::stream.fec_percentage <= 80) {
+      configured_kbps /= 100.f / (100 - config::stream.fec_percentage);
+    }
+
+    // Adjust the bitrate to account for audio traffic bandwidth usage (capped at 20% reduction).
+    // The bitrate per channel is 256 Kbps for high quality mode and 96 Kbps for normal quality.
+    auto audioBitrateAdjustment = (audio.flags[audio::config_t::HIGH_QUALITY] ? 256 : 96) * audio.channels;
+    configured_kbps -= std::min((std::int64_t) audioBitrateAdjustment, configured_kbps / 5);
+
+    // Reduce it by another 500Kbps to account for A/V packet overhead and control data
+    // traffic (capped at 10% reduction).
+    configured_kbps -= std::min((std::int64_t) 500, configured_kbps / 10);
+
+    return configured_kbps;
+  }
+
   /**
    * @brief Run the broadcast audio sender thread.
    *
@@ -2373,6 +2437,12 @@ namespace stream {
      */
     const std::string &client_cert(session_t &session) {
       return session.client_cert;
+    }
+
+    void encoder_bitrate_applied(session_t *session, int bitrate_kbps) {
+      if (session) {
+        session->video.encoder_bitrate_kbps.store(bitrate_kbps, std::memory_order_relaxed);
+      }
     }
 
     /**
