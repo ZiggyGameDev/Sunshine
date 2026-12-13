@@ -15,7 +15,11 @@ What counts as an incident:
           "Connection status update: 1" (poor connection), "Connection terminated: <code>",
           SLEEP/WAKE (the laptop slept mid-stream; the stream is dropped to reconnect)
   host    CONTROL GAP (nothing from the laptop for 500 ms+: its input stalled),
-          NvEnc encode timeouts and errors, Ping Timeout, CLIENT DISCONNECTED, Sunshine restarts
+          NvEnc encode timeouts and errors, slow NvEnc frames it waited out ("encode wait slow"),
+          encoder device creation retries, Ping Timeout, CLIENT DISCONNECTED, RECONNECT (the
+          laptop came back and replaced its old session), Sunshine restarts
+  shown in the timeline but not incidents by themselves: VRAM: (GPU memory used/budget),
+          BITRATE: (the laptop changed the bitrate mid-stream)
 
 The laptop's clock is lined up with this PC's using the receiver's "#### host-clock" markers.
 Standard library only.
@@ -94,6 +98,16 @@ def classify_host(e):
     t = e.text
     if "CONTROL GAP" in t:
         e.kind = "control-gap"
+    elif "encode wait slow" in t:
+        e.kind = "encoder-slow"
+    elif "Encoder device creation failed" in t:
+        e.kind = "encoder-device"
+    elif t.startswith("RECONNECT:"):
+        e.kind = "reconnect"
+    elif t.startswith("VRAM:"):
+        e.kind = "vram"
+    elif t.startswith("BITRATE:") or "Control: client asked for" in t:
+        e.kind = "bitrate"
     elif "encode wait timeout" in t or "Could not encode video packet" in t or "NVENC returned empty packet" in t.upper():
         e.kind = "encoder"
     elif "Ping Timeout" in t:
@@ -243,7 +257,9 @@ def flag_stats(events):
 
 
 INCIDENT_KINDS = {"mark", "sleep", "video-gap", "terminated", "poor", "stats-bad", "control-gap", "encoder",
-                  "ping-timeout", "host-disconnect", "host-start"}
+                  "encoder-slow", "encoder-device", "reconnect", "ping-timeout", "host-disconnect", "host-start"}
+# Context lines: listed in a window's summary, never incidents by themselves
+INFO_KINDS = {"vram", "bitrate"}
 
 
 def describe(e):
@@ -256,6 +272,8 @@ def describe(e):
         return "Moonlight showed 'poor connection'"
     if e.kind == "host-start":
         return "Sunshine (re)started: " + e.text
+    if e.kind == "encoder-slow":
+        return "host encoder slow, waited again: " + e.text
     return e.text
 
 
@@ -301,19 +319,24 @@ def print_timeline(events, start, end, show_all):
 
 def summarize_window(events, start, end):
     inc = [e for e in incidents(events) if start <= e.t <= end]
-    if not inc:
+    info = [e for e in events if e.kind in INFO_KINDS and start <= e.t <= end]
+    if not inc and not info:
         print("\nNo incidents in this window.")
         return
     print("\n=== in this window ===")
     kinds = {}
-    for e in inc:
+    for e in inc + info:
         kinds.setdefault(e.kind, []).append(e)
-    order = ["sleep", "terminated", "ping-timeout", "host-disconnect", "control-gap", "video-gap", "encoder",
-             "stats-bad", "poor", "mark", "host-start"]
+    order = ["sleep", "terminated", "ping-timeout", "host-disconnect", "reconnect", "control-gap", "video-gap",
+             "encoder", "encoder-device", "encoder-slow", "stats-bad", "poor", "mark", "host-start", "vram", "bitrate"]
     names = {
         "sleep": "laptop slept mid-stream (dropped to reconnect)", "terminated": "laptop disconnected", "ping-timeout": "host gave up on the laptop (ping timeout)",
         "host-disconnect": "host saw the client disconnect", "control-gap": "laptop->host traffic stalled (input lag)",
         "video-gap": "video froze on the laptop", "encoder": "host encoder (NvEnc) timeouts/errors",
+        "encoder-device": "host couldn't create the encoder device, retried (GPU memory?)",
+        "encoder-slow": "host encoder slow, frame waited out (100-300 ms stall)",
+        "reconnect": "laptop came back and replaced its stale session",
+        "vram": "VRAM lines (GPU memory used / budget)", "bitrate": "bitrate changes asked by the laptop",
         "stats-bad": "unusual stream seconds", "poor": "'poor connection' warnings", "mark": "user marks",
         "host-start": "Sunshine restarts",
     }
