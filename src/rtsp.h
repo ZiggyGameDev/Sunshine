@@ -7,6 +7,7 @@
 // standard includes
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -139,6 +140,21 @@ namespace rtsp_stream {
    * @param cert Certificate data or object used by the operation.
    */
   void terminate_sessions_by_cert(std::string_view cert);
+
+  /**
+   * @brief moonlight-fixed: end a client's old sessions because it is starting a new one.
+   *
+   * A client that comes back after a network drop asks for a new stream while its old session still
+   * waits for the ping timeout. The old one is stopped and joined, waiting at most `max_wait` so the
+   * HTTP thread isn't held up; a session that takes longer finishes ending in the background.
+   * Only sessions with exactly this client certificate are touched.
+   *
+   * @param cert Client certificate (PEM) of the request.
+   * @param client_name Client name for the log line.
+   * @param max_wait Longest time to wait for the old sessions to end.
+   * @return Number of sessions that were replaced.
+   */
+  int replace_sessions_by_cert(std::string_view cert, std::string_view client_name, std::chrono::milliseconds max_wait);
 
   /**
    * @brief Runs the RTSP server loop.

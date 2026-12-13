@@ -1435,6 +1435,10 @@ namespace nvhttp {
       return;
     }
 
+    // moonlight-fixed: a client coming back after a network drop replaces its own old session
+    // instead of streaming next to it until the old one hits the ping timeout
+    rtsp_stream::replace_sessions_by_cert(last_verified_client_cert, last_verified_client_name, 3s);
+
     host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     auto launch_session = make_launch_session(host_audio, args);
 
@@ -1543,6 +1547,10 @@ namespace nvhttp {
 
       return;
     }
+
+    // moonlight-fixed: a client coming back after a network drop replaces its own old session
+    // instead of streaming next to it until the old one hits the ping timeout
+    rtsp_stream::replace_sessions_by_cert(last_verified_client_cert, last_verified_client_name, 3s);
 
     // Newer Moonlight clients send localAudioPlayMode on /resume too,
     // so we should use it if it's present in the args and there are

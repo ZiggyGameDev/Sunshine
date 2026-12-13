@@ -14,7 +14,9 @@ extern "C" {
 #include <array>
 #include <cctype>
 #include <format>
+#include <future>
 #include <set>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 
@@ -654,6 +656,26 @@ namespace rtsp_stream {
     }
 
     /**
+     * @brief moonlight-fixed: take a client's sessions out of the set, to be stopped by the caller.
+     *
+     * @param cert Client certificate (PEM).
+     * @return The sessions that were removed.
+     */
+    std::vector<std::shared_ptr<stream::session_t>> take_by_cert(std::string_view cert) {
+      std::vector<std::shared_ptr<stream::session_t>> taken;
+      auto lg = _session_slots.lock();
+      for (auto i = _session_slots->begin(); i != _session_slots->end();) {
+        if (stream::session::client_cert(**i) == cert) {
+          taken.push_back(*i);
+          i = _session_slots->erase(i);
+        } else {
+          i++;
+        }
+      }
+      return taken;
+    }
+
+    /**
      * @brief Removes the provided session from the set of sessions.
      * @param session The session to remove.
      */
@@ -737,6 +759,39 @@ namespace rtsp_stream {
   void terminate_sessions_by_cert(std::string_view cert) {
     server.clear_by_cert(cert);
     input::terminate_gamepads(cert);
+  }
+
+  int replace_sessions_by_cert(std::string_view cert, std::string_view client_name, std::chrono::milliseconds max_wait) {
+    if (cert.empty()) {
+      return 0;
+    }
+    auto sessions = server.take_by_cert(cert);
+    if (sessions.empty()) {
+      return 0;
+    }
+
+    BOOST_LOG(warning) << "RECONNECT: replacing stale session from "sv << (client_name.empty() ? "unnamed client"sv : client_name)
+                       << " ("sv << sessions.size() << " session(s))"sv;
+    for (auto &session : sessions) {
+      stream::session::stop(*session);
+    }
+    const auto count = (int) sessions.size();
+
+    // Join on another thread so a session that is slow to end can't hold up the HTTP request
+    // for long. The thread keeps the sessions alive until they have ended.
+    std::packaged_task<void()> join_task {[sessions = std::move(sessions)]() {
+      for (auto &session : sessions) {
+        stream::session::join(*session);
+      }
+    }};
+    auto joined = join_task.get_future();
+    std::thread {std::move(join_task)}.detach();
+    if (joined.wait_for(max_wait) != std::future_status::ready) {
+      BOOST_LOG(warning) << "RECONNECT: old session still ending after "sv << max_wait.count() << " ms, starting the new one anyway"sv;
+    } else {
+      BOOST_LOG(info) << "RECONNECT: old session ended"sv;
+    }
+    return count;
   }
 
   /**
