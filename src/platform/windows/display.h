@@ -67,6 +67,17 @@ namespace platf::dxgi {
    * @brief Owning COM pointer for a DXGI display adapter.
    */
   using adapter_t = util::safe_ptr<IDXGIAdapter1, &Release<IDXGIAdapter1>>;
+
+  /**
+   * @brief moonlight-fixed: raise the GPU scheduling priority of a device's work.
+   *
+   * With `gpu_priority_absolute` it first asks for the absolute priority 0x4000001E (as Apollo does),
+   * which needs SeIncreaseBasePriorityPrivilege, then falls back to the relative priority 7. Logs which took.
+   *
+   * @param dxgi DXGI interface of the device.
+   * @param what "capture" or "encoding", for the log line.
+   */
+  void set_gpu_thread_priority(IDXGIDevice *dxgi, std::string_view what);
   /**
    * @brief Owning COM pointer for a DXGI output.
    */

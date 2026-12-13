@@ -147,5 +147,14 @@ const config = ref(props.config)
       <div class="form-text">{{ $t('config.encoder_desc') }}</div>
     </div>
 
+    <!-- Absolute GPU priority (moonlight-fixed, Windows) -->
+    <Checkbox v-if="platform === 'windows'"
+              class="mb-3"
+              id="gpu_priority_absolute"
+              locale-prefix="config"
+              v-model="config.gpu_priority_absolute"
+              default="false"
+    ></Checkbox>
+
   </div>
 </template>

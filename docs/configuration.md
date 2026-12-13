@@ -2515,6 +2515,31 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### gpu_priority_absolute
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Ask Windows for the absolute GPU thread priority (<code>0x4000001E</code>) for capture and encoding
+            before falling back to the usual relative priority. The log says which one was granted.
+            @note{Applies to Windows only.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            gpu_priority_absolute = enabled
+            @endcode</td>
+    </tr>
+</table>
+
 ## NVIDIA NVENC Encoder
 
 ### nvenc_preset

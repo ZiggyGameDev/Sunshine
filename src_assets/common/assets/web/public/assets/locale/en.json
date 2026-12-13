@@ -283,6 +283,8 @@
     "gamepad_xseries": "Xbox Series",
     "global_prep_cmd": "Command Preparations",
     "global_prep_cmd_desc": "Configure a list of commands to be executed before or after running any application. If any of the specified preparation commands fail, the application launch process will be aborted.",
+    "gpu_priority_absolute": "Absolute GPU Priority",
+    "gpu_priority_absolute_desc": "Ask Windows for the absolute GPU thread priority for capture and encoding, falling back to the usual relative priority if refused. Can keep the stream smooth while a game loads the GPU.",
     "h263p_mode": "H.263+ Support",
     "h263p_mode_0": "Sunshine will preserve modern codec automatic selection and keep H.263+ unadvertised",
     "h263p_mode_1": "Sunshine will not advertise support for H.263+",

@@ -107,7 +107,8 @@
       "h263p_mode": 0,
       "capture": "",
       "fp16_sdr_gamma_encoded": "disabled",
-      "encoder": ""
+      "encoder": "",
+      "gpu_priority_absolute": "disabled"
     }
   },
   {

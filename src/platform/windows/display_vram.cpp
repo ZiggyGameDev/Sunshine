@@ -958,10 +958,7 @@ namespace platf::dxgi {
         return -1;
       }
 
-      status = dxgi->SetGPUThreadPriority(7);
-      if (FAILED(status)) {
-        BOOST_LOG(warning) << "Failed to increase encoding GPU thread priority. Please run application as administrator for optimal performance.";
-      }
+      set_gpu_thread_priority(dxgi.get(), "encoding"sv);  // moonlight-fixed: optionally absolute
 
       auto default_color_vectors = ::video::color_vectors_from_colorspace({::video::colorspace_e::rec601, false, 8}, true);
       if (!default_color_vectors) {

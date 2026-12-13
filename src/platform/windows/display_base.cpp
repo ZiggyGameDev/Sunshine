@@ -58,6 +58,21 @@ namespace platf {
 namespace platf::dxgi {
   namespace bp = boost::process::v1;
 
+  void set_gpu_thread_priority(IDXGIDevice *dxgi, std::string_view what) {
+    if (config::video.gpu_priority_absolute) {
+      if (SUCCEEDED(dxgi->SetGPUThreadPriority(0x4000001E))) {
+        BOOST_LOG(info) << "Using absolute "sv << what << " GPU thread priority (0x4000001E)"sv;
+        return;
+      }
+      BOOST_LOG(info) << "Absolute "sv << what << " GPU thread priority refused, trying relative priority 7"sv;
+    }
+    if (FAILED(dxgi->SetGPUThreadPriority(7))) {
+      BOOST_LOG(warning) << "Failed to increase "sv << what << " GPU thread priority. Please run application as administrator for optimal performance."sv;
+    } else if (config::video.gpu_priority_absolute) {
+      BOOST_LOG(info) << "Using relative "sv << what << " GPU thread priority (7)"sv;
+    }
+  }
+
   /**
    * DDAPI-specific initialization goes here.
    */
@@ -715,10 +730,7 @@ namespace platf::dxgi {
         return -1;
       }
 
-      status = dxgi->SetGPUThreadPriority(7);
-      if (FAILED(status)) {
-        BOOST_LOG(warning) << "Failed to increase capture GPU thread priority. Please run application as administrator for optimal performance.";
-      }
+      set_gpu_thread_priority(dxgi.get(), "capture"sv);  // moonlight-fixed: optionally absolute
     }
 
     // Try to reduce latency
