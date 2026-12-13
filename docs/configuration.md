@@ -2189,7 +2189,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            20
+            30
             @endcode</td>
     </tr>
     <tr>
@@ -2199,7 +2199,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
-            fec_percentage = 20
+            fec_percentage = 30
             @endcode</td>
     </tr>
 </table>
