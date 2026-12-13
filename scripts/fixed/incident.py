@@ -12,7 +12,8 @@ from the host's Sunshine log and the client logs moonlight-fixed Moonlight sends
 What counts as an incident:
   laptop  USER MARK (Ctrl+Alt+Shift+B in the stream), VIDEO GAP (no frames for 250 ms+),
           [stats] seconds with network frame loss, an RTT spike or a low frame rate,
-          "Connection status update: 1" (poor connection), "Connection terminated: <code>"
+          "Connection status update: 1" (poor connection), "Connection terminated: <code>",
+          SLEEP/WAKE (the laptop slept mid-stream; the stream is dropped to reconnect)
   host    CONTROL GAP (nothing from the laptop for 500 ms+: its input stalled),
           NvEnc encode timeouts and errors, Ping Timeout, CLIENT DISCONNECTED, Sunshine restarts
 
@@ -166,6 +167,8 @@ def classify_client(e):
         e.kind = "mark"
     elif "VIDEO GAP" in t:
         e.kind = "video-gap"
+    elif "SLEEP/WAKE" in t:
+        e.kind = "sleep"
     elif "Connection terminated" in t:
         e.kind = "terminated"
     elif "Connection status update: 1" in t:
@@ -239,7 +242,7 @@ def flag_stats(events):
             e.text = "; ".join(why) + "   <" + e.text.split("[stats] ", 1)[-1] + ">"
 
 
-INCIDENT_KINDS = {"mark", "video-gap", "terminated", "poor", "stats-bad", "control-gap", "encoder",
+INCIDENT_KINDS = {"mark", "sleep", "video-gap", "terminated", "poor", "stats-bad", "control-gap", "encoder",
                   "ping-timeout", "host-disconnect", "host-start"}
 
 
@@ -305,10 +308,10 @@ def summarize_window(events, start, end):
     kinds = {}
     for e in inc:
         kinds.setdefault(e.kind, []).append(e)
-    order = ["terminated", "ping-timeout", "host-disconnect", "control-gap", "video-gap", "encoder",
+    order = ["sleep", "terminated", "ping-timeout", "host-disconnect", "control-gap", "video-gap", "encoder",
              "stats-bad", "poor", "mark", "host-start"]
     names = {
-        "terminated": "laptop disconnected", "ping-timeout": "host gave up on the laptop (ping timeout)",
+        "sleep": "laptop slept mid-stream (dropped to reconnect)", "terminated": "laptop disconnected", "ping-timeout": "host gave up on the laptop (ping timeout)",
         "host-disconnect": "host saw the client disconnect", "control-gap": "laptop->host traffic stalled (input lag)",
         "video-gap": "video froze on the laptop", "encoder": "host encoder (NvEnc) timeouts/errors",
         "stats-bad": "unusual stream seconds", "poor": "'poor connection' warnings", "mark": "user marks",
@@ -347,7 +350,7 @@ def main():
         for g in groups:
             kinds = sorted({e.kind for e in g})
             first = g[0]
-            worst = next((e for e in g if e.kind in ("terminated", "mark", "ping-timeout")), first)
+            worst = next((e for e in g if e.kind in ("sleep", "terminated", "mark", "ping-timeout")), first)
             print(f"{g[0].t:%Y-%m-%d %H:%M:%S}  [{', '.join(kinds)}] x{len(g)}  {describe(worst)[:160]}")
         if groups:
             print(f"\nDrill in with:  python incident.py at \"{groups[-1][0].t:%Y-%m-%d %H:%M:%S}\"")
