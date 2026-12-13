@@ -3217,6 +3217,7 @@ namespace video {
     // Encoding takes place on this thread
     platf::adjust_thread_priority(platf::thread_priority_e::high);
 
+    bool logged_stream_start_vram = false;  // moonlight-fixed: one "VRAM:" line per stream
     while (!shutdown_event->peek() && images->running()) {
       // Wait for the main capture event when the display is being reinitialized
       if (ref->reinit_event.peek()) {
@@ -3235,8 +3236,36 @@ namespace video {
       }
 
       auto encode_device = make_encode_device(*display, encoder, config);
+      // moonlight-fixed: creating the encoder device fails while a game holds most of the video
+      // memory (D3DERR_OUTOFVIDEOMEMORY). That used to end the stream at once; give the GPU a few
+      // chances to free memory first, without holding up a stream that is shutting down.
+      constexpr int max_device_tries = 5;
+      for (int tries = 1; !encode_device && tries < max_device_tries; ++tries) {
+        platf::log_video_memory("encoder device creation failed"sv);
+        BOOST_LOG(warning) << "Encoder device creation failed, retrying in 500 ms ("sv << tries + 1 << '/' << max_device_tries << ')';
+        const auto retry_at = std::chrono::steady_clock::now() + 500ms;
+        while (std::chrono::steady_clock::now() < retry_at && !shutdown_event->peek() && images->running() && !ref->reinit_event.peek()) {
+          std::this_thread::sleep_for(20ms);
+        }
+        if (shutdown_event->peek() || !images->running()) {
+          return;
+        }
+        if (ref->reinit_event.peek()) {
+          break;  // the display is being re-created: start over with the new one
+        }
+        encode_device = make_encode_device(*display, encoder, config);
+      }
+      if (!encode_device && ref->reinit_event.peek()) {
+        continue;
+      }
       if (!encode_device) {
+        BOOST_LOG(error) << "Encoder device creation failed "sv << max_device_tries << " times, ending the stream"sv;
         return;
+      }
+
+      if (!logged_stream_start_vram) {
+        platf::log_video_memory("stream start"sv, true);
+        logged_stream_start_vram = true;
       }
 
       // absolute mouse coordinates require that the dimensions of the screen are known

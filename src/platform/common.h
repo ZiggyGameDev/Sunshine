@@ -1102,6 +1102,21 @@ namespace platf {
   void streaming_will_start();
   void streaming_will_stop();
 
+  /**
+   * @brief moonlight-fixed: log the encoder GPU's local video memory usage and budget as a "VRAM:" line.
+   *
+   * Rate-limited to one line every 5 s unless forced. No-op where it isn't implemented.
+   *
+   * @param reason What prompted the line (shown at the end of it).
+   * @param force Log even if a line was written in the last 5 s (logs at info instead of warning).
+   */
+#ifdef _WIN32
+  void log_video_memory(std::string_view reason, bool force = false);
+#else
+  inline void log_video_memory(std::string_view, bool = false) {
+  }
+#endif
+
   void restart();
 
   /**

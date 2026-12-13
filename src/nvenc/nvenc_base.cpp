@@ -19,6 +19,7 @@
 #include "nvenc_utils.h"
 #include "src/config.h"
 #include "src/logging.h"
+#include "src/platform/common.h"
 #include "src/utility.h"
 
 namespace {
@@ -758,9 +759,22 @@ namespace NVENC_NAMESPACE {
     lock_bitstream.outputBitstream = output_bitstream;
     lock_bitstream.doNotWait = async_event_handle ? 1 : 0;
 
-    if (async_event_handle && !wait_for_async_event(100)) {
-      BOOST_LOG(error) << "NvEnc: frame " << frame_index << " encode wait timeout";
-      return {};
+    // moonlight-fixed: a busy GPU (a game filling VRAM) can take longer than 100 ms to finish a frame.
+    // Waiting again is safe: the completion event is auto-reset and is only consumed by a successful
+    // wait, so a late completion is still seen here instead of being left set for the next frame.
+    if (async_event_handle) {
+      constexpr int max_waits = 3;
+      int waits = 1;
+      while (!wait_for_async_event(100)) {
+        platf::log_video_memory("NvEnc encode wait");
+        if (waits >= max_waits) {
+          BOOST_LOG(error) << "NvEnc: frame " << frame_index << " encode wait timeout";
+          return {};
+        }
+        ++waits;
+        BOOST_LOG(warning) << "NvEnc: frame " << frame_index << " encode wait slow, waiting again (" << waits << "/" << max_waits << ", "
+                           << (waits - 1) * 100 << " ms so far)";
+      }
     }
 
     if (nvenc_failed(nvenc->nvEncLockBitstream(encoder, &lock_bitstream))) {

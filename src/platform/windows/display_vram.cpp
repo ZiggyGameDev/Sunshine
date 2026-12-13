@@ -5,12 +5,15 @@
 // standard includes
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <mutex>
 #include <span>
 
 // platform includes
 #include <d3dcompiler.h>
 #include <DirectXMath.h>
+#include <dxgi1_4.h>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -40,6 +43,62 @@ extern "C" {
 #endif
 namespace platf {
   using namespace std::literals;
+
+  // moonlight-fixed: "VRAM:" lines, so an encode stall or a failed encoder device can be checked
+  // against how full the GPU's memory was (D3DERR_OUTOFVIDEOMEMORY while a game runs).
+  namespace {
+    std::mutex vram_log_mutex;
+    dxgi::adapter_t vram_log_adapter;  ///< Adapter of the most recent encoder device.
+    std::chrono::steady_clock::time_point vram_log_last {};
+  }  // namespace
+
+  /**
+   * @brief Remember the adapter the encoder runs on, for log_video_memory().
+   *
+   * @param adapter Adapter the encoder device was (or is being) created on.
+   */
+  void remember_video_memory_adapter(IDXGIAdapter1 *adapter) {
+    if (!adapter) {
+      return;
+    }
+    std::scoped_lock lock {vram_log_mutex};
+    if (vram_log_adapter.get() != adapter) {
+      adapter->AddRef();
+      vram_log_adapter.reset(adapter);
+    }
+  }
+
+  void log_video_memory(std::string_view reason, bool force) {
+    std::scoped_lock lock {vram_log_mutex};
+    if (!vram_log_adapter) {
+      return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (!force && vram_log_last != std::chrono::steady_clock::time_point {} && now - vram_log_last < 5s) {
+      return;
+    }
+    vram_log_last = now;
+
+    IDXGIAdapter3 *adapter3 = nullptr;
+    if (FAILED(vram_log_adapter->QueryInterface(__uuidof(IDXGIAdapter3), (void **) &adapter3))) {
+      BOOST_LOG(warning) << "VRAM: IDXGIAdapter3 not available ("sv << reason << ')';
+      return;
+    }
+    DXGI_QUERY_VIDEO_MEMORY_INFO local {};
+    DXGI_QUERY_VIDEO_MEMORY_INFO non_local {};
+    const auto local_status = adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local);
+    const auto non_local_status = adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &non_local);
+    adapter3->Release();
+    if (FAILED(local_status)) {
+      BOOST_LOG(warning) << "VRAM: QueryVideoMemoryInfo failed [0x"sv << util::hex(local_status).to_string_view() << "] ("sv << reason << ')';
+      return;
+    }
+
+    constexpr UINT64 MB = 1024 * 1024;
+    BOOST_LOG(force ? info : warning) << "VRAM: used "sv << local.CurrentUsage / MB << " MB / budget "sv << local.Budget / MB
+                                      << " MB (non-local used "sv << (SUCCEEDED(non_local_status) ? non_local.CurrentUsage / MB : 0)
+                                      << " MB) ("sv << reason << ')';
+  }
 }
 
 static void free_frame(AVFrame *frame) {
@@ -885,8 +944,10 @@ namespace platf::dxgi {
         &device_ctx
       );
 
+      remember_video_memory_adapter(adapter_p);
       if (FAILED(status)) {
         BOOST_LOG(error) << "Failed to create encoder D3D11 device [0x"sv << util::hex(status).to_string_view() << ']';
+        log_video_memory("encoder D3D11 device creation failed"sv);
         return -1;
       }
 
