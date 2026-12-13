@@ -5,11 +5,11 @@
 #
 #   powershell -ExecutionPolicy Bypass -File updater.ps1 -Install [-Zip sunshine-fixed-windows-x64.zip]
 #
-# After that the "SunshineFixedUpdater" scheduled task runs this as SYSTEM at boot and every
-# 10 minutes. It reads releases/latest/download/latest.json from the fork (same scheme as
-# stream-thing), and when there's a newer build and no stream running (config\fixed_status.json,
-# written by Sunshine every 5 s) it swaps the files, restarts Sunshine, and checks the new
-# build comes up. If it doesn't, the previous files go back (and that's checked too).
+# After that the "SunshineFixedUpdater" scheduled task runs this as SYSTEM at boot, at logon
+# and every 10 minutes. It reads releases/latest/download/latest.json from the fork (same scheme
+# as stream-thing), and when there's a newer build it swaps the files, restarts Sunshine, and
+# checks the new build comes up. It doesn't wait for a running stream to end (the user's call):
+# the laptop's Moonlight reconnects by itself after the restart. If it doesn't, the previous files go back (and that's checked too).
 #
 # Sunshine runs either as the SunshineService service, or as an app the user starts (elevated)
 # on their desktop. Without the service, a restart goes through the "SunshineFixedLaunch" task,
@@ -202,6 +202,20 @@ function Get-Package($manifest) {
     return $zipPath
 }
 
+function Register-UpdaterTask {
+    $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
+        -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$StateDir\updater.ps1`""
+    $triggers = @(
+        (New-ScheduledTaskTrigger -AtStartup),
+        (New-ScheduledTaskTrigger -AtLogOn),
+        (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 10))
+    )
+    $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 15)
+    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $triggers -Settings $settings `
+        -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
+    Write-Log "registered scheduled task $TaskName (at boot, at logon, every 10 min)"
+}
+
 function Get-Manifest {
     return Invoke-RestMethod -Uri "https://github.com/$Repo/releases/latest/download/latest.json" -UseBasicParsing
 }
@@ -233,19 +247,16 @@ try {
         Copy-Item $PSCommandPath (Join-Path $StateDir 'updater.ps1') -Force
         $newUpdater = Join-Path $InstallDir 'fixed\updater.ps1'
         if ($ok -and (Test-Path $newUpdater)) { Copy-Item $newUpdater (Join-Path $StateDir 'updater.ps1') -Force }
-        $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
-            -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$StateDir\updater.ps1`""
-        $triggers = @(
-            (New-ScheduledTaskTrigger -AtStartup),
-            (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 10))
-        )
-        $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 15)
-        Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $triggers -Settings $settings `
-            -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
-        Write-Log "registered scheduled task $TaskName"
+        Register-UpdaterTask
 
         if (-not $ok) { exit 1 }
         exit 0
+    }
+
+    # Tasks registered by older updaters lack the logon trigger; bring them up to date
+    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if ($task -and -not ($task.Triggers | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' })) {
+        try { Register-UpdaterTask } catch { Write-Log "couldn't update the task's triggers: $_" }
     }
 
     $status = Get-SunshineStatus
@@ -269,12 +280,7 @@ try {
     if (($latest -le $current -or $latest -eq $bad) -and -not $Force) { exit 0 }
 
     if ($status -and $status.age -lt 30 -and [int]$status.active_sessions -gt 0) {
-        $waitFlag = Join-Path $StateDir 'waiting.txt'
-        if (-not (Test-Path $waitFlag) -or (Get-Content $waitFlag -Raw).Trim() -ne "$latest") {
-            Write-Log "build $latest is available; waiting for the stream to end"
-            Set-Content $waitFlag $latest
-        }
-        exit 0
+        Write-Log "build $latest is available; installing now even though a stream is running (Moonlight reconnects)"
     }
 
     Write-Log "updating from build $current to ${latest}: $($manifest.notes)"

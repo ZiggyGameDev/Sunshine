@@ -185,6 +185,8 @@ def classify_client(e):
         e.kind = "video-gap"
     elif "SLEEP/WAKE" in t:
         e.kind = "sleep"
+    elif "UPDATE: new build ready" in t:
+        e.kind = "update"
     elif "AUTO-RECONNECT: reconnected" in t:
         e.kind = "client-reconnected"
     elif "AUTO-RECONNECT: in-window reconnect gave up" in t or "AUTO-RECONNECT: stream dropped" in t:
@@ -268,7 +270,7 @@ def flag_stats(events):
 
 INCIDENT_KINDS = {"mark", "sleep", "video-gap", "terminated", "poor", "stats-bad", "control-gap", "encoder",
                   "encoder-slow", "encoder-device", "reconnect", "ping-timeout", "host-disconnect", "host-start",
-                  "client-reconnect"}
+                  "client-reconnect", "update"}
 # Context lines: listed in a window's summary, never incidents by themselves
 INFO_KINDS = {"vram", "bitrate", "abr", "wifi", "client-reconnected"}
 
@@ -339,7 +341,7 @@ def summarize_window(events, start, end):
     for e in inc + info:
         kinds.setdefault(e.kind, []).append(e)
     order = ["sleep", "terminated", "ping-timeout", "host-disconnect", "reconnect", "control-gap", "video-gap",
-             "encoder", "encoder-device", "encoder-slow", "stats-bad", "poor", "mark", "host-start", "client-reconnect", "client-reconnected", "vram", "bitrate", "abr", "wifi"]
+             "encoder", "encoder-device", "encoder-slow", "stats-bad", "poor", "mark", "host-start", "update", "client-reconnect", "client-reconnected", "vram", "bitrate", "abr", "wifi"]
     names = {
         "sleep": "laptop slept mid-stream (dropped to reconnect)", "terminated": "laptop disconnected", "ping-timeout": "host gave up on the laptop (ping timeout)",
         "host-disconnect": "host saw the client disconnect", "control-gap": "laptop->host traffic stalled (input lag)",
@@ -350,6 +352,7 @@ def summarize_window(events, start, end):
         "vram": "VRAM lines (GPU memory used / budget)", "bitrate": "bitrate changes asked by the laptop",
         "stats-bad": "unusual stream seconds", "poor": "'poor connection' warnings", "mark": "user marks",
         "host-start": "Sunshine restarts",
+        "update": "Moonlight ended the stream to install an update",
         "client-reconnect": "laptop reconnecting in the stream window (or gave up to the reconnect page)",
         "client-reconnected": "laptop got the stream back in place",
         "abr": "laptop adaptive-bitrate changes (ABR:)", "wifi": "laptop Wi-Fi streaming mode (WIFI:)",
