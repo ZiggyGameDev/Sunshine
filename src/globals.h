@@ -62,6 +62,7 @@ namespace mail {
   MAIL(invalidate_ref_frames);  ///< Invalidate ref frames.
   MAIL(gamepad_feedback);  ///< Gamepad feedback.
   MAIL(hdr);  ///< HDR.
+  MAIL(bitrate);  ///< moonlight-fixed: encoder bitrate change requested by the client (kbps).
 #undef MAIL
 
 }  // namespace mail

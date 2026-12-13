@@ -824,6 +824,9 @@ namespace config {
     ENCRYPTION_MODE_OPPORTUNISTIC,  // wan_encryption_mode
     0,  // packetsize
     true,  // dscp_tagging
+
+    true,  // video_pacing (moonlight-fixed)
+    64 * 1024,  // video_pacing_threshold (moonlight-fixed)
   };
 
   /**
@@ -1856,6 +1859,8 @@ namespace config {
     int_between_f(vars, "wan_encryption_mode", stream.wan_encryption_mode, {0, 2});
     int_between_f(vars, "packetsize", stream.packetsize, {0, PACKETSIZE_MAX});
     bool_f(vars, "dscp_tagging", stream.dscp_tagging);
+    bool_f(vars, "video_pacing", stream.video_pacing);
+    int_between_f(vars, "video_pacing_threshold", stream.video_pacing_threshold, {0, 16 * 1024 * 1024});
 
     path_f(vars, "file_apps", stream.file_apps);
 #ifndef __ANDROID__

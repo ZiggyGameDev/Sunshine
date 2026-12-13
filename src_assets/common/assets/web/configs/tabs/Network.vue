@@ -182,5 +182,20 @@ const effectivePort = computed(() => Number(config.value?.port ?? defaultMoonlig
               default="true"
     ></Checkbox>
 
+    <!-- Video Pacing (moonlight-fixed) -->
+    <Checkbox class="mb-3"
+              id="video_pacing"
+              locale-prefix="config"
+              v-model="config.video_pacing"
+              default="true"
+    ></Checkbox>
+
+    <!-- Video Pacing Threshold (moonlight-fixed) -->
+    <div class="mb-3">
+      <label for="video_pacing_threshold" class="form-label">{{ $t('config.video_pacing_threshold') }}</label>
+      <input type="number" min="0" max="16777216" class="form-control" id="video_pacing_threshold" placeholder="65536" v-model="config.video_pacing_threshold" />
+      <div class="form-text">{{ $t('config.video_pacing_threshold_desc') }}</div>
+    </div>
+
   </div>
 </template>

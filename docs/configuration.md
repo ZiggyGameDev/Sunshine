@@ -1971,6 +1971,61 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### video_pacing
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Spread large video frames (such as key frames) over part of the frame interval instead of sending them
+            in one burst. Frames of at least [video_pacing_threshold](#video_pacing_threshold) bytes are paced at
+            80% of the encoder bitrate or the measured send rate, whichever is higher, raised so a frame never takes
+            more than half the frame interval. A frame is never paced while another one is waiting to be sent.
+            @tip{Helps on Wi-Fi, where a line-rate burst overflows the access point's queue and shows up as lost frames.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            enabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            video_pacing = disabled
+            @endcode</td>
+    </tr>
+</table>
+
+### video_pacing_threshold
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Encoded frame size in bytes from which a frame is paced (see [video_pacing](#video_pacing)).
+            <code>0</code> turns pacing off.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            65536
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Range</td>
+        <td colspan="2">0-16777216</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            video_pacing_threshold = 65536
+            @endcode</td>
+    </tr>
+</table>
+
 ## Config Files
 
 ### file_apps

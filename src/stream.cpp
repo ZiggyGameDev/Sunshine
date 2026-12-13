@@ -35,6 +35,7 @@
 #include "system_tray.h"
 #include "thread_safe.h"
 #include "utility.h"
+#include "video_pacing.h"
 
 constexpr int IDX_START_A = 0;  ///< Control-stream message index for the first stream-start packet.
 constexpr int IDX_START_B = 1;  ///< Control-stream message index for the second stream-start packet.
@@ -532,6 +533,10 @@ namespace stream {
 
       safe::mail_raw_t::event_t<bool> idr_events;  ///< Event requesting an instantaneous decoder refresh frame.
       safe::mail_raw_t::event_t<std::pair<int64_t, int64_t>> invalidate_ref_frames_events;  ///< Event carrying the reference-frame range to invalidate.
+      safe::mail_raw_t::event_t<int> bitrate_events;  ///< moonlight-fixed: encoder bitrate (kbps) the client asked for mid-stream.
+
+      std::atomic<int> encoder_bitrate_kbps {0};  ///< moonlight-fixed: encoder bitrate in effect (kbps), for pacing and BITRATE lines.
+      video_pacing::measured_bitrate_t measured_bitrate;  ///< moonlight-fixed: video bytes sent recently; only the video send thread uses it.
 
       std::unique_ptr<platf::deinit_t> qos;  ///< Lifetime guard for video-socket QoS configuration.
     } video;  ///< Video worker thread state for the active stream.
@@ -1713,7 +1718,8 @@ namespace stream {
       return;
     }
 
-    auto ratecontrol_next_frame_start = std::chrono::steady_clock::now();
+    // moonlight-fixed: Foundation Sunshine's pacing, see video_pacing.h
+    video_pacing::pacer_t video_pacer;
 
     while (auto packet = packets->pop()) {
       if (shutdown_event->peek()) {
@@ -1819,9 +1825,6 @@ namespace stream {
       }
 
       try {
-        // Use around 80% of 1Gbps          1Gbps            percent    ms     packet      byte
-        size_t ratecontrol_packets_in_1ms = std::giga::num * 80 / 100 / 1000 / blocksize / 8;
-
         // Send less than 64K in a single batch.
         // On Windows, batches above 64K seem to bypass SO_SNDBUF regardless of its size,
         // appear in "Other I/O" and begin waiting for interrupts.
@@ -1832,11 +1835,34 @@ namespace stream {
         // Generic Segmentation Offload on Linux can't do more than 64.
         send_batch_size = std::min<size_t>(64, send_batch_size);
 
-        // Don't ignore the last ratecontrol group of the previous frame
-        auto ratecontrol_frame_start = std::max(ratecontrol_next_frame_start, std::chrono::steady_clock::now());
+        // moonlight-fixed: pace large frames at max(80 % of the encoder bitrate, measured send rate),
+        // raised so one frame takes at most half the frame interval; never while another frame is
+        // already waiting (the thread is late then). This replaces upstream's fixed ~800 Mbps pacing,
+        // which still let a big frame (an IDR) leave as one burst that a Wi-Fi link drops.
+        const auto steady_ms = [] {
+          return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+        };
+        std::size_t wire_bytes = 0;
+        std::for_each(fec_blocks_begin, fec_blocks_end, [&](const std::string_view &block) {
+          const std::size_t data = (block.size() + (blocksize - 1)) / blocksize;
+          std::size_t parity = (data * fecPercentage + 99) / 100;
+          if (fecPercentage != 0) {
+            parity = std::max<std::size_t>(parity, session->config.minRequiredFecPackets);
+          }
+          wire_bytes += (data + parity) * blocksize;
+        });
+        const auto &monitor = session->config.monitor;
+        const auto frame_interval = video_pacing::frame_interval(monitor.framerateX100 > 0 ? monitor.framerateX100 / 100.0 : monitor.framerate);
+        const auto pacing = video_pacer.begin_frame(
+          std::chrono::steady_clock::now(),
+          packets->peek(),
+          config::stream.video_pacing && video_pacing::should_pace(payload.size(), static_cast<std::size_t>(std::max(0, config::stream.video_pacing_threshold))),
+          video_pacing::rate_bps(session->video.measured_bitrate.kbps(steady_ms()), session->video.encoder_bitrate_kbps.load(std::memory_order_relaxed)),
+          wire_bytes,
+          frame_interval
+        );
 
         size_t ratecontrol_frame_packets_sent = 0;
-        size_t ratecontrol_group_packets_sent = 0;
 
         auto blockIndex = 0;
         std::for_each(fec_blocks_begin, fec_blocks_end, [&](std::string_view &current_payload) {
@@ -1886,7 +1912,7 @@ namespace stream {
           // When a timestamp isn't available (duplicate frames), the timestamp from rate control is used instead.
           bool frame_is_dupe = false;
           if (!packet->frame_timestamp) {
-            packet->frame_timestamp = ratecontrol_next_frame_start;
+            packet->frame_timestamp = pacing.start;
             frame_is_dupe = true;
           }
           using rtp_tick = std::chrono::duration<uint32_t, std::ratio<1, 90000>>;
@@ -1931,19 +1957,13 @@ namespace stream {
 
             if (x - next_shard_to_send + 1 >= send_batch_size || x + 1 == shards.size()) {
               // Do pacing within the frame.
-              // Also trigger pacing before the first send_batch() of the frame
-              // to account for the last send_batch() of the previous frame.
-              if (ratecontrol_group_packets_sent >= ratecontrol_packets_in_1ms || ratecontrol_frame_packets_sent == 0) {
-                auto due = ratecontrol_frame_start +
-                           std::chrono::duration_cast<std::chrono::nanoseconds>(1ms) *
-                             ratecontrol_frame_packets_sent / ratecontrol_packets_in_1ms;
-
-                auto now = std::chrono::steady_clock::now();
+              // The first batch of a paced frame also waits for the end of the previous paced frame.
+              if (pacing.paced) {
+                const auto due = video_pacer.due(pacing, ratecontrol_frame_packets_sent, blocksize);
+                const auto now = std::chrono::steady_clock::now();
                 if (now < due) {
                   timer->sleep_for(due - now);
                 }
-
-                ratecontrol_group_packets_sent = 0;
               }
 
               size_t current_batch_size = x - next_shard_to_send + 1;
@@ -1972,16 +1992,14 @@ namespace stream {
               }
               frame_send_batch_latency_logger.second_point_now_and_log();
 
-              ratecontrol_group_packets_sent += current_batch_size;
+              session->video.measured_bitrate.add_bytes(static_cast<std::uint64_t>(shards.prefixsize + shards.blocksize) * current_batch_size, steady_ms());
               ratecontrol_frame_packets_sent += current_batch_size;
               next_shard_to_send = x + 1;
             }
           }
 
           // remember this in case the next frame comes immediately
-          ratecontrol_next_frame_start = ratecontrol_frame_start +
-                                         std::chrono::duration_cast<std::chrono::nanoseconds>(1ms) *
-                                           ratecontrol_frame_packets_sent / ratecontrol_packets_in_1ms;
+          video_pacer.end_frame(pacing, ratecontrol_frame_packets_sent, blocksize, std::chrono::steady_clock::now());
 
           frame_network_latency_logger.second_point_now_and_log();
 
@@ -2493,6 +2511,8 @@ namespace stream {
 
       session->video.idr_events = mail->event<bool>(mail::idr);
       session->video.invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
+      session->video.bitrate_events = mail->event<int>(mail::bitrate);
+      session->video.encoder_bitrate_kbps.store(config.monitor.bitrate, std::memory_order_relaxed);
       session->video.lowseq = 0;
       session->video.ping_payload = launch_session.av_ping_payload;
       if (config.encryptionFlagsEnabled & SS_ENC_VIDEO) {

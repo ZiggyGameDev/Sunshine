@@ -279,6 +279,9 @@ namespace config {
     int packetsize;  ///< Maximum payload size for network packets.
 
     bool dscp_tagging;  ///< Allow DSCP tagging of audio and video traffic when requested by the client.
+
+    bool video_pacing;  ///< moonlight-fixed: spread large video frames over part of the frame interval instead of one burst.
+    int video_pacing_threshold;  ///< moonlight-fixed: encoded frame size in bytes from which a frame is paced.
   };
 
   /**
