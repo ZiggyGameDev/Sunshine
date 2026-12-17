@@ -143,6 +143,7 @@ endif()
 set_source_files_properties(
         "${CMAKE_SOURCE_DIR}/src/client_logs.cpp"
         "${CMAKE_SOURCE_DIR}/src/main.cpp"
+        "${CMAKE_SOURCE_DIR}/src/system_tray.cpp"
         PROPERTIES COMPILE_DEFINITIONS "FIXED_BUILD=${FIXED_BUILD}")
 
 set(SUNSHINE_TARGET_FILES

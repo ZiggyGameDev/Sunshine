@@ -76,6 +76,7 @@
 
   // lib includes
   #include <boost/filesystem.hpp>
+  #include <curl/curl.h>
   #include <tray.h>
   #if defined(_WIN32) || defined(__APPLE__)
     #include <libvirtualhid/license.hpp>
@@ -183,6 +184,11 @@ namespace system_tray {
     BOOST_LOG(info) << "Opening UI from system tray"sv;
     launch_ui();
   }
+
+  // moonlight-fixed: "Update" tray item (defined after the tray struct)
+  void tray_fixed_update_cb(struct tray_menu *item);
+  constexpr auto FIXED_UPDATE_LABEL = "Update";
+  constexpr auto FIXED_BUILD_INFO_PLACEHOLDER = "Build info";
 
   void tray_donate_github_cb([[maybe_unused]] struct tray_menu *item) {
     platf::open_url("https://github.com/sponsors/LizardByte");
@@ -311,6 +317,11 @@ namespace system_tray {
       (struct tray_menu[]) {
         // Tray menu labels currently use the project's English source strings.
         {.text = "Open Sunshine", .cb = tray_open_ui_cb},
+        {.text = "-"},
+        // moonlight-fixed: check for / install a newer fork build; the greyed line under it
+        // shows the running build and when it was released (set in init_tray_with_stop_token())
+        {.text = FIXED_UPDATE_LABEL, .cb = tray_fixed_update_cb},
+        {.text = FIXED_BUILD_INFO_PLACEHOLDER, .disabled = 1},
         {.text = "-"},
   #if defined(_WIN32) || defined(__APPLE__)
         {.text = "Virtual HID Broker", .submenu = virtualhid_license_menu.data()},
@@ -706,6 +717,159 @@ namespace system_tray {
   #endif
   }
 
+  // moonlight-fixed: running build number (YYYYMMDDHHMM from scripts/fixed/build.ps1)
+  #ifndef FIXED_BUILD
+    #define FIXED_BUILD 0
+  #endif
+
+  /**
+   * @brief Describe a build number as "Build N · released D Mon YYYY HH:MM".
+   */
+  static std::string fixed_build_description(const long long build) {
+    if (build <= 0) {
+      return "Developer build (no release number)";
+    }
+    static constexpr std::array months {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    const auto year = build / 100000000;
+    const auto month = (build / 1000000) % 100;
+    const auto day = (build / 10000) % 100;
+    const auto hour = (build / 100) % 100;
+    const auto minute = build % 100;
+    if (month < 1 || month > 12) {
+      return std::format("Build {}", build);
+    }
+    return std::format("Build {} \u00b7 released {} {} {} {:02}:{:02}", build, day, months[month - 1], year, hour, minute);
+  }
+
+  /**
+   * @brief Show a tray notification for the update check (texts must outlive the call).
+   */
+  static void fixed_update_notify(const std::string &title, const std::string &text) {
+    static std::string s_title;
+    static std::string s_text;
+    const std::scoped_lock lock(tray_state_mutex());
+    if (!tray_initialized_state().load()) {
+      return;
+    }
+    s_title = title;
+    s_text = text;
+    tray.notification_title = s_title.c_str();
+    tray.notification_text = s_text.c_str();
+    tray.notification_icon = notification_icon_path(0);
+    tray.notification_cb = nullptr;
+    tray_update(&tray);
+  }
+
+  static size_t fixed_curl_write(char *data, size_t size, size_t count, void *user) {
+    static_cast<std::string *>(user)->append(data, size * count);
+    return size * count;
+  }
+
+  /**
+   * @brief Fetch the newest release's build number from the fork's latest.json.
+   * @return The build number, or nullopt with @p error set.
+   */
+  static std::optional<long long> fixed_fetch_latest_build(std::string &err_text) {
+    CURL *curl = curl_easy_init();
+    if (!curl) {
+      err_text = "couldn't start the download";
+      return std::nullopt;
+    }
+    std::string body;
+    curl_easy_setopt(curl, CURLOPT_URL, "https://github.com/ZiggyGameDev/Sunshine/releases/latest/download/latest.json");
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 20L);
+    curl_easy_setopt(curl, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, fixed_curl_write);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
+    const CURLcode result = curl_easy_perform(curl);
+    curl_easy_cleanup(curl);
+    if (result != CURLE_OK) {
+      err_text = curl_easy_strerror(result);
+      return std::nullopt;
+    }
+
+    // {"build": 202612131715, ...}
+    const auto key = body.find("\"build\"");
+    if (key == std::string::npos) {
+      err_text = "latest.json has no build number";
+      return std::nullopt;
+    }
+    auto pos = body.find_first_of("0123456789", key);
+    if (pos == std::string::npos) {
+      err_text = "latest.json has no build number";
+      return std::nullopt;
+    }
+    long long build = 0;
+    while (pos < body.size() && body[pos] >= '0' && body[pos] <= '9') {
+      build = build * 10 + (body[pos++] - '0');
+    }
+    return build;
+  }
+
+  void tray_fixed_update_cb([[maybe_unused]] struct tray_menu *item) {
+    static std::atomic_bool busy {false};
+    if (busy.exchange(true)) {
+      return;
+    }
+
+    BOOST_LOG(info) << "UPDATE: checking for a newer build from the system tray"sv;
+    std::thread([]() {
+      auto done = util::fail_guard([]() {
+        busy = false;
+      });
+
+      const long long current = FIXED_BUILD;
+      fixed_update_notify("Checking for updates", "Looking for a newer Sunshine build...");
+
+      std::string err_text;
+      const auto latest = fixed_fetch_latest_build(err_text);
+      if (!latest) {
+        BOOST_LOG(warning) << "UPDATE: check failed: "sv << err_text;
+        fixed_update_notify("Update check failed", "Couldn't check for updates: " + err_text);
+        return;
+      }
+
+      if (*latest <= current) {
+        BOOST_LOG(info) << "UPDATE: up to date (build "sv << current << ", newest "sv << *latest << ')';
+        fixed_update_notify("Sunshine is up to date", fixed_build_description(current));
+        return;
+      }
+
+  #ifdef _WIN32
+      // The SunshineFixedUpdater task (SYSTEM) downloads, verifies, swaps the files, restarts
+      // Sunshine and rolls back if the new build doesn't come up
+      BOOST_LOG(info) << "UPDATE: build "sv << *latest << " is available; starting the updater task"sv;
+      fixed_update_notify("Updating Sunshine",
+                          std::format("Installing build {} (running {}). Sunshine will restart in a moment.", *latest, current));
+
+      wchar_t cmd[] = L"schtasks.exe /Run /TN SunshineFixedUpdater";
+      STARTUPINFOW si {};
+      si.cb = sizeof(si);
+      PROCESS_INFORMATION pi {};
+      if (!CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        const auto err = GetLastError();
+        BOOST_LOG(error) << "UPDATE: couldn't run schtasks: "sv << err;
+        fixed_update_notify("Update failed", std::format("Couldn't start the updater (error {}).", err));
+        return;
+      }
+      WaitForSingleObject(pi.hProcess, 30000);
+      DWORD exit_code = 1;
+      GetExitCodeProcess(pi.hProcess, &exit_code);
+      CloseHandle(pi.hThread);
+      CloseHandle(pi.hProcess);
+      if (exit_code != 0) {
+        BOOST_LOG(error) << "UPDATE: schtasks /Run failed with exit code "sv << exit_code;
+        fixed_update_notify("Update failed",
+                            std::format("Couldn't start the SunshineFixedUpdater task (exit code {}). Is it installed?", exit_code));
+      }
+  #else
+      fixed_update_notify("Update available", std::format("Build {} is available.", *latest));
+  #endif
+    }).detach();
+  }
+
   /**
    * @brief Resolve tray icons against the current executable or application bundle.
    */
@@ -814,6 +978,17 @@ namespace system_tray {
   #endif
 
     resolve_tray_icon_paths();
+
+    // moonlight-fixed: fill in the build info line under "Update"
+    {
+      static const std::string build_info = fixed_build_description(FIXED_BUILD);
+      for (struct tray_menu *menu_item = tray.menu; menu_item != nullptr && menu_item->text != nullptr; ++menu_item) {
+        if (menu_item->text == FIXED_BUILD_INFO_PLACEHOLDER) {
+          menu_item->text = build_info.c_str();
+          break;
+        }
+      }
+    }
 
     tray_set_log_callback(qt_log_to_boost);
 
