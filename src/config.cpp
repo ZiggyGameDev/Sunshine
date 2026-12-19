@@ -814,7 +814,7 @@ namespace config {
    * @brief Default stream configuration values used before file and CLI overrides.
    */
   stream_t stream {
-    10s,  // ping_timeout
+    30s,  // ping_timeout (moonlight-fixed: 10 s upstream; matches the client's 30 s network grace period)
 
     APPS_JSON_PATH,
 

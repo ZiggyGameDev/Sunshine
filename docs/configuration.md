@@ -1873,7 +1873,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            10000
+            30000 (moonlight-fixed; 10000 upstream)
             @endcode</td>
     </tr>
     <tr>
