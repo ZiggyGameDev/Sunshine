@@ -19,8 +19,10 @@
 #include <format>
 #include <iomanip>
 #include <iterator>
+#include <mutex>
 #include <set>
 #include <sstream>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1236,13 +1238,25 @@ namespace platf {
     SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
 
     // Modify NVIDIA control panel settings again, in case they have been changed externally since sunshine launch
-    if (nvprefs_instance.load()) {
-      if (!nvprefs_instance.owning_undo_file()) {
-        nvprefs_instance.restore_from_and_delete_undo_file_if_exists();
-      }
-      nvprefs_instance.modify_application_profile();
-      nvprefs_instance.modify_global_profile();
-      nvprefs_instance.unload();
+    // moonlight-fixed: in the background. This runs inside the client's RTSP handshake, and
+    // loading NvAPI and the driver profile database took 0.15 s per connect and 2 s on the first
+    // one after Sunshine started, all of it time the client sat waiting for the stream to start.
+    // The settings were already applied at startup; this only re-checks them.
+    {
+      static std::mutex nvprefs_lock;
+      static std::jthread nvprefs_thread;
+      // Assigning joins the previous check first (it finished long ago in practice)
+      nvprefs_thread = std::jthread([] {
+        std::scoped_lock lock {nvprefs_lock};
+        if (nvprefs_instance.load()) {
+          if (!nvprefs_instance.owning_undo_file()) {
+            nvprefs_instance.restore_from_and_delete_undo_file_if_exists();
+          }
+          nvprefs_instance.modify_application_profile();
+          nvprefs_instance.modify_global_profile();
+          nvprefs_instance.unload();
+        }
+      });
     }
 
     // Enable low latency mode on all connected WLAN NICs if wlanapi.dll is available

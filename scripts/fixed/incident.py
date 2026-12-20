@@ -21,7 +21,8 @@ What counts as an incident:
           laptop came back and replaced its old session), Sunshine restarts
   shown in the timeline but not incidents by themselves: VRAM: (GPU memory used/budget),
           BITRATE: (the laptop changed the bitrate mid-stream), laptop ABR: (why it did),
-          WIFI: (laptop Wi-Fi streaming mode on/off), AUTO-RECONNECT: reconnected
+          WIFI: (laptop Wi-Fi streaming mode on/off), AUTO-RECONNECT: reconnected,
+          DISPLAY: / failed display reverts, "Encoder reenumeration is required" (slow connect)
 
 The laptop's clock is lined up with this PC's using the receiver's "#### host-clock" markers.
 Standard library only.
@@ -108,6 +109,10 @@ def classify_host(e):
         e.kind = "reconnect"
     elif t.startswith("VRAM:"):
         e.kind = "vram"
+    elif t.startswith("DISPLAY:") or "Failed to revert display device configuration" in t:
+        e.kind = "display"
+    elif "Encoder reenumeration is required" in t:
+        e.kind = "encoder-probe"
     elif t.startswith("BITRATE:") or "Control: client asked for" in t:
         e.kind = "bitrate"
     elif "encode wait timeout" in t or "Could not encode video packet" in t or "NVENC returned empty packet" in t.upper():
@@ -276,7 +281,7 @@ INCIDENT_KINDS = {"mark", "sleep", "video-gap", "terminated", "poor", "stats-bad
                   "encoder-slow", "encoder-device", "reconnect", "ping-timeout", "host-disconnect", "host-start",
                   "client-reconnect", "update", "net-outage"}
 # Context lines: listed in a window's summary, never incidents by themselves
-INFO_KINDS = {"vram", "bitrate", "abr", "wifi", "client-reconnected", "game-ended"}
+INFO_KINDS = {"vram", "bitrate", "abr", "wifi", "client-reconnected", "game-ended", "display", "encoder-probe"}
 
 
 def describe(e):
@@ -345,7 +350,7 @@ def summarize_window(events, start, end):
     for e in inc + info:
         kinds.setdefault(e.kind, []).append(e)
     order = ["sleep", "terminated", "ping-timeout", "host-disconnect", "reconnect", "control-gap", "video-gap",
-             "net-outage", "encoder", "encoder-device", "encoder-slow", "stats-bad", "poor", "mark", "host-start", "update", "client-reconnect", "client-reconnected", "game-ended", "vram", "bitrate", "abr", "wifi"]
+             "net-outage", "encoder", "encoder-device", "encoder-slow", "stats-bad", "poor", "mark", "host-start", "update", "client-reconnect", "client-reconnected", "game-ended", "vram", "bitrate", "abr", "wifi", "display", "encoder-probe"]
     names = {
         "sleep": "laptop slept mid-stream (dropped to reconnect)", "terminated": "laptop disconnected", "ping-timeout": "host gave up on the laptop (ping timeout)",
         "host-disconnect": "host saw the client disconnect", "control-gap": "laptop->host traffic stalled (input lag)",
@@ -362,6 +367,8 @@ def summarize_window(events, start, end):
         "net-outage": "network silent both ways; laptop waiting it out (network grace period)",
         "game-ended": "game exited on the host; laptop didn't reconnect",
         "abr": "laptop adaptive-bitrate changes (ABR:)", "wifi": "laptop Wi-Fi streaming mode (WIFI:)",
+        "display": "host display-settings revert failed or saved settings dropped (DISPLAY:)",
+        "encoder-probe": "host re-probed every encoder before the stream (~3.5 s of connect time)",
     }
     for k in order:
         if k in kinds:

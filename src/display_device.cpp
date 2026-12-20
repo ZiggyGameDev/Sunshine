@@ -12,6 +12,7 @@
 #include <mutex>
 #include <optional>
 #include <regex>
+#include <set>
 #include <string_view>
 #include <vector>
 
@@ -22,6 +23,7 @@
 #include <display_device/json.h>
 #include <display_device/retry_scheduler.h>
 #include <display_device/settings_manager_interface.h>
+#include <nlohmann/json.hpp>
 
 // local includes
 #include "audio.h"
@@ -778,6 +780,56 @@ namespace display_device {
     };
 
     /**
+     * @brief moonlight-fixed: whether the saved settings record names displays and none of them is available.
+     * @param persistence Persistence holding the saved record.
+     * @param available Currently available display devices.
+     * @return False when nothing is saved, the record can't be read, or any saved display exists.
+     */
+    bool saved_displays_all_gone(const SettingsPersistenceInterface &persistence, const EnumeratedDeviceList &available) {
+      const auto data {persistence.load()};
+      if (!data || data->empty()) {
+        return false;
+      }
+
+      const auto json {nlohmann::json::parse(data->begin(), data->end(), nullptr, false)};
+      if (json.is_discarded()) {
+        return false;
+      }
+
+      // Device ids look like "{a7be9835-...}" and appear as topology entries and as map keys
+      const auto is_device_id {[](const std::string &value) {
+        return value.size() > 2 && value.front() == '{' && value.back() == '}';
+      }};
+      std::set<std::string> saved;
+      const auto collect {[&](const auto &self, const nlohmann::json &node) -> void {
+        if (node.is_string()) {
+          if (const auto &value {node.get_ref<const std::string &>()}; is_device_id(value)) {
+            saved.insert(value);
+          }
+        } else if (node.is_object()) {
+          for (const auto &[key, value] : node.items()) {
+            if (is_device_id(key)) {
+              saved.insert(key);
+            }
+            self(self, value);
+          }
+        } else if (node.is_array()) {
+          for (const auto &value : node) {
+            self(self, value);
+          }
+        }
+      }};
+      collect(collect, json);
+
+      if (saved.empty()) {
+        return false;
+      }
+      return std::none_of(std::begin(available), std::end(available), [&saved](const auto &device) {
+        return saved.contains(device.m_device_id);
+      });
+    }
+
+    /**
      * @brief Attempt one scheduled revert, stopping when the saved layout is fully restored.
      * @param try_once Stop after a single revert regardless of the result.
      * @param tried_out_devices Device snapshot from the previous attempt. Updated when another try must wait for a device change.
@@ -823,6 +875,20 @@ namespace display_device {
       }
       if (result == ApiTemporarilyUnavailable) {
         // Do nothing and retry next time
+        return;
+      }
+
+      // moonlight-fixed: a record naming only displays that no longer exist (a GPU swap gives every
+      // display a new id) can never be restored, and each try left the layout re-applied: on every
+      // stream start, 3 s in, plus a full encoder re-probe on the next connect. Drop it.
+      if (persistence_watch && saved_displays_all_gone(*persistence_watch, settings_iface.enumAvailableDevices())) {
+        BOOST_LOG(warning) << "DISPLAY: none of the displays in the saved display settings exist any more (GPU or monitors replaced); "
+                              "dropping the saved settings so they stop being re-applied at every stream start. Currently available devices:\n"
+                           << toJson(available_devices);
+        if (!settings_iface.resetPersistence()) {
+          BOOST_LOG(error) << "DISPLAY: could not drop the saved display settings";
+        }
+        stop_token.requestStop();
         return;
       }
 

@@ -472,6 +472,7 @@ int main(int argc, char *argv[]) {
     // needs_encoder_reenumeration() call happens at the first launch/resume, always says
     // "required" and spends ~4 s probing every encoder again while the client waits. If the
     // startup probe failed we don't seed, so the first session still re-probes (boot races).
+    // Later display changes only re-probe if the GPUs or drivers changed (display_base.cpp).
     std::ignore = platf::needs_encoder_reenumeration();
     BOOST_LOG(info) << "Encoder probe done at startup; first stream won't re-probe unless GPUs change"sv;
   }

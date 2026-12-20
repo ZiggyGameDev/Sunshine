@@ -5,6 +5,7 @@
 // standard includes
 #include <array>
 #include <cmath>
+#include <format>
 #include <thread>
 #include <utility>
 
@@ -1154,6 +1155,11 @@ namespace platf {
 
     // Keep a reference to the DXGI factory, which will keep track of changes internally.
     static dxgi::factory1_t factory;
+    // moonlight-fixed: what the encoders depend on (GPUs, their drivers, which of them drive the
+    // desktop) as of the last probe. IsCurrent() also turns false on any display change on the
+    // same GPU (a monitor sleeping or waking, a topology change such as Sunshine's own display
+    // revert), and each of those cost the next connect a ~3.5 s probe of every encoder.
+    static std::string last_fingerprint;
     if (!factory || !factory->IsCurrent()) {
       factory.reset();
 
@@ -1161,10 +1167,51 @@ namespace platf {
       if (FAILED(status)) {
         BOOST_LOG(error) << "Failed to create DXGIFactory1 [0x"sv << util::hex(status).to_string_view() << ']';
         factory.release();
+        last_fingerprint.clear();
+        BOOST_LOG(info) << "Encoder reenumeration is required"sv;
+        return true;
+      }
+
+      std::string fingerprint;
+      dxgi::adapter_t::pointer adapter_p {};
+      for (UINT x = 0; factory->EnumAdapters1(x, &adapter_p) != DXGI_ERROR_NOT_FOUND; ++x) {
+        dxgi::adapter_t adapter {adapter_p};
+        DXGI_ADAPTER_DESC1 desc {};
+        if (FAILED(adapter->GetDesc1(&desc))) {
+          continue;
+        }
+        LARGE_INTEGER umd_version {};
+        std::ignore = adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd_version);
+
+        bool drives_desktop = false;
+        dxgi::output_t::pointer output_p {};
+        for (UINT y = 0; adapter->EnumOutputs(y, &output_p) != DXGI_ERROR_NOT_FOUND; ++y) {
+          dxgi::output_t output {output_p};
+          DXGI_OUTPUT_DESC output_desc {};
+          if (SUCCEEDED(output->GetDesc(&output_desc)) && output_desc.AttachedToDesktop) {
+            drives_desktop = true;
+          }
+        }
+
+        fingerprint += std::format("{:x}:{:x} {:x}:{:x}:{:x}:{:x} drv {:x} desktop {};",
+                                   static_cast<std::uint32_t>(desc.AdapterLuid.HighPart),
+                                   desc.AdapterLuid.LowPart,
+                                   desc.VendorId,
+                                   desc.DeviceId,
+                                   desc.SubSysId,
+                                   desc.Revision,
+                                   static_cast<std::uint64_t>(umd_version.QuadPart),
+                                   drives_desktop ? 1 : 0);
+      }
+
+      if (!last_fingerprint.empty() && fingerprint == last_fingerprint) {
+        BOOST_LOG(info) << "Display layout changed but GPUs and drivers did not; keeping the last encoder probe"sv;
+        return false;
       }
 
       // Always request reenumeration on the first streaming session just to ensure we
       // can deal with any initialization races that may occur when the system is booting.
+      last_fingerprint = std::move(fingerprint);
       BOOST_LOG(info) << "Encoder reenumeration is required"sv;
       return true;
     } else {
