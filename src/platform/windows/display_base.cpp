@@ -3,11 +3,15 @@
  * @brief Definitions for the Windows display base code.
  */
 // standard includes
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <format>
+#include <optional>
+#include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 // platform includes
 #include <initguid.h>
@@ -796,6 +800,51 @@ namespace platf::dxgi {
     output6->GetDesc1(&desc1);
 
     return desc1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+  }
+
+  std::optional<float> display_base_t::sdr_white_nits() {
+    DXGI_OUTPUT_DESC desc;
+    if (FAILED(output->GetDesc(&desc))) {
+      return std::nullopt;
+    }
+
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths;
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes;
+    LONG result;
+    do {
+      UINT32 path_count = 0;
+      UINT32 mode_count = 0;
+      result = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_count, &mode_count);
+      if (result != ERROR_SUCCESS) {
+        break;
+      }
+      paths.resize(path_count);
+      modes.resize(mode_count);
+      result = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_count, paths.data(), &mode_count, modes.data(), nullptr);
+      paths.resize(path_count);
+    } while (result == ERROR_INSUFFICIENT_BUFFER);  // the layout changed between the two calls
+
+    if (result != ERROR_SUCCESS) {
+      BOOST_LOG(warning) << "Failed to query the display configuration: "sv << result;
+      return std::nullopt;
+    }
+
+    for (const auto &path : paths) {
+      DISPLAYCONFIG_SOURCE_DEVICE_NAME source {};
+      source.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, sizeof(source), path.sourceInfo.adapterId, path.sourceInfo.id};
+      if (DisplayConfigGetDeviceInfo(&source.header) != ERROR_SUCCESS || std::wstring_view {source.viewGdiDeviceName} != desc.DeviceName) {
+        continue;
+      }
+
+      DISPLAYCONFIG_SDR_WHITE_LEVEL white {};
+      white.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, sizeof(white), path.targetInfo.adapterId, path.targetInfo.id};
+      if (DisplayConfigGetDeviceInfo(&white.header) == ERROR_SUCCESS && white.SDRWhiteLevel > 0) {
+        // Reported in thousandths of 80 nits
+        return std::clamp(white.SDRWhiteLevel * 80.f / 1000.f, 80.f, 1000.f);
+      }
+    }
+
+    return std::nullopt;
   }
 
   bool display_base_t::get_hdr_metadata(SS_HDR_METADATA &metadata) {

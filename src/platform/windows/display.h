@@ -4,6 +4,9 @@
  */
 #pragma once
 
+// standard includes
+#include <optional>
+
 // platform includes
 #include <d3d11.h>
 #include <d3d11_4.h>
@@ -476,6 +479,12 @@ namespace platf::dxgi {
      * @return True when the active display mode is HDR.
      */
     bool is_hdr() override;
+    /**
+     * @brief moonlight-fixed: read the output's SDR white level (Windows' "SDR content brightness").
+     *
+     * @return SDR white in nits, limited to 80-1000, or std::nullopt when Windows doesn't report it.
+     */
+    std::optional<float> sdr_white_nits();
     /**
      * @brief Read HDR metadata for the active display mode.
      *

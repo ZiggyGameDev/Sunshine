@@ -686,6 +686,21 @@ namespace platf::dxgi {
         BOOST_LOG(info) << "Treating FP16 SDR capture as gamma-encoded (fp16_sdr_gamma_encoded)"sv;
       }
 
+      // moonlight-fixed: an HDR display streamed as SDR. scRGB puts 1.0 at 80 nits, but SDR content sits at the
+      // display's SDR white level, so without scaling everything brighter than 80 nits clips to white.
+      if (fp16_transfer == fp16_transfer_e::linear && display->is_hdr()) {
+        const auto sdr_white = display->sdr_white_nits();
+        const float nits = sdr_white.value_or(200.f);
+        std::array<float, 16 / sizeof(float)> hdr_to_sdr_data {80.f / nits};  // aligned to 16-byte
+        auto hdr_to_sdr = make_buffer(device.get(), hdr_to_sdr_data);
+        if (!hdr_to_sdr) {
+          BOOST_LOG(error) << "Failed to create HDR to SDR pixel constant buffer";
+          return -1;
+        }
+        device_ctx->PSSetConstantBuffers(1, 1, &hdr_to_sdr);
+        BOOST_LOG(info) << "HDR->SDR: SDR white is "sv << nits << (sdr_white ? " nits"sv : " nits (assumed; Windows didn't report it)"sv);
+      }
+
       // Formats without PQ shaders pass their linear shader as perceptual_quantizer, which is never selected for them
       auto fp16_ps = [fp16_transfer](blob_t &gamma_encoded, blob_t &linear, blob_t &perceptual_quantizer) -> blob_t & {
         switch (fp16_transfer) {
@@ -1870,18 +1885,15 @@ namespace platf::dxgi {
       device_ctx->VSSetConstantBuffers(2, 1, &rotation);
     }
 
-    if (config.dynamicRange && is_hdr()) {
-      // This shader will normalize scRGB white levels to a user-defined white level
+    if (is_hdr()) {
+      // This shader will bring the cursor to the display's SDR white level, like the rest of the desktop
       status = device->CreatePixelShader(cursor_ps_normalize_white_hlsl->GetBufferPointer(), cursor_ps_normalize_white_hlsl->GetBufferSize(), nullptr, &cursor_ps);
       if (status) {
         BOOST_LOG(error) << "Failed to create cursor blending (normalized white) pixel shader [0x"sv << util::hex(status).to_string_view() << ']';
         return -1;
       }
 
-      // Use a 300 nit target for the mouse cursor. We should really get
-      // the user's SDR white level in nits, but there is no API that
-      // provides that information to Win32 apps.
-      std::array<float, 16 / sizeof(float)> white_multiplier_data {300.0f / 80.f};  // aligned to 16-byte
+      std::array<float, 16 / sizeof(float)> white_multiplier_data {sdr_white_nits().value_or(200.f) / 80.f};  // aligned to 16-byte
       auto white_multiplier = make_buffer(device.get(), white_multiplier_data);
       if (!white_multiplier) {
         BOOST_LOG(warning) << "Failed to create cursor blending (normalized white) white multiplier constant buffer";
