@@ -9,6 +9,7 @@
 #include <bitset>
 #include <deque>
 #include <list>
+#include <optional>
 #include <thread>
 #include <utility>
 
@@ -34,6 +35,7 @@ extern "C" {
 #include "logging.h"
 #include "nvenc/nvenc_encoder.h"
 #include "platform/common.h"
+#include "pointer_follow.h"
 #include "stream.h"
 #include "sync.h"
 #include "video.h"
@@ -1780,6 +1782,44 @@ namespace video {
   }
 
   /**
+   * @brief Bring the mouse pointer along when the client switches the streamed monitor.
+   * @details With a captured (relative) mouse the client never sends a position, so the pointer would stay on the
+   * monitor that is no longer shown. Only Windows needs this today; elsewhere it just records the area.
+   *
+   * @param disp Display now being captured.
+   * @param switched Whether the client asked for this display, rather than it being reinitialized.
+   * @param area Area of the display captured before, replaced with that of `disp`.
+   */
+  void bring_pointer_along(const platf::display_t &disp, bool switched, std::optional<monitor_area_t> &area) {
+    const auto previous = std::exchange(area, monitor_area_t {disp.offset_x, disp.offset_y, disp.width, disp.height});
+#ifdef _WIN32
+    if (!switched || !previous || !config::input.mouse) {
+      return;
+    }
+
+    // Display offsets count from the corner of the virtual desktop, cursor positions from the primary monitor
+    const int origin_x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const int origin_y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    POINT cursor;
+    if (!GetCursorPos(&cursor)) {
+      BOOST_LOG(warning) << "MOUSE: couldn't read the pointer position after a monitor switch ["sv << GetLastError() << ']';
+      return;
+    }
+
+    const auto target = follow_monitor_switch({cursor.x - origin_x, cursor.y - origin_y}, *previous, *area);
+    if (!target) {
+      return;
+    }
+    if (SetCursorPos(target->x + origin_x, target->y + origin_y)) {
+      BOOST_LOG(info) << "MOUSE: pointer moved to the newly streamed monitor, "sv << cursor.x << ',' << cursor.y << " -> "sv
+                      << target->x + origin_x << ',' << target->y + origin_y;
+    } else {
+      BOOST_LOG(warning) << "MOUSE: couldn't move the pointer to the newly streamed monitor ["sv << GetLastError() << ']';
+    }
+#endif
+  }
+
+  /**
    * @brief Run the shared display capture thread for asynchronous encoding.
    * @details Capture callbacks share this thread's session queues and reusable image pool.
    *
@@ -1828,6 +1868,9 @@ namespace video {
       return;
     }
     display_wp = disp;
+
+    std::optional<monitor_area_t> captured_area;
+    bring_pointer_along(*disp, false, captured_area);
 
     constexpr auto capture_buffer_size = 12;
     std::list<std::shared_ptr<platf::img_t>> imgs(capture_buffer_size);
@@ -2005,6 +2048,7 @@ namespace video {
               std::this_thread::sleep_for(20ms);
             }
 
+            const auto previous_display_generation = applied_display_generation;
             while (capture_ctx_queue->running()) {
               // Release the display before reenumerating displays, since some capture backends
               // only support a single display session per device/application.
@@ -2027,6 +2071,7 @@ namespace video {
             }
 
             display_wp = disp;
+            bring_pointer_along(*disp, applied_display_generation != previous_display_generation, captured_area);
 
             reinit_event.reset();
             continue;
@@ -3016,6 +3061,7 @@ namespace video {
    * @param display_names Cached display names.
    * @param display_p Active display index.
    * @param applied_display_generation Last monitor switch applied by this worker.
+   * @param captured_area Area of the display captured last by this worker.
    * @return Encoder loop result.
    */
   encode_e encode_run_sync(
@@ -3023,7 +3069,8 @@ namespace video {
     encode_session_ctx_queue_t &encode_session_ctx_queue,
     std::vector<std::string> &display_names,
     int &display_p,
-    std::uint64_t &applied_display_generation
+    std::uint64_t &applied_display_generation,
+    std::optional<monitor_area_t> &captured_area
   ) {
     std::shared_ptr<platf::display_t> disp;
 
@@ -3040,6 +3087,7 @@ namespace video {
 
     const auto &encoder = *synced_session_ctxs.front()->encoder_p;
 
+    const auto previous_display_generation = applied_display_generation;
     while (encode_session_ctx_queue.running()) {
       // Refresh display names since a display removal might have caused the reinitialization
       refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
@@ -3057,6 +3105,7 @@ namespace video {
     if (!disp) {
       return encode_e::capture_error;
     }
+    bring_pointer_along(*disp, applied_display_generation != previous_display_generation, captured_area);
 
     auto img = disp->alloc_img();
     if (!img || disp->dummy_img(img.get())) {
@@ -3198,7 +3247,8 @@ namespace video {
     std::vector<std::string> display_names;
     int display_p = -1;
     std::uint64_t applied_display_generation = 0;
-    while (encode_run_sync(synced_session_ctxs, ctx, display_names, display_p, applied_display_generation) == encode_e::reinit) {}
+    std::optional<monitor_area_t> captured_area;
+    while (encode_run_sync(synced_session_ctxs, ctx, display_names, display_p, applied_display_generation, captured_area) == encode_e::reinit) {}
   }
 
   /**
